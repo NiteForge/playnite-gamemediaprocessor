@@ -1,6 +1,6 @@
-﻿# Game Media Processor Reforged
+# Game Media Processor Reforged
 # Playnite Script Extension for batch processing game media using ImageMagick 7.
-# Maintained by gOOvER (NiteForge) — originally created by azuravian.
+# Maintained by gOOvER (NiteForge) - originally created by azuravian.
 
 function GetMainMenuItems
 {
@@ -50,7 +50,7 @@ function Resolve-MagickExecutable
 {
     param([switch]$NoPrompt)
 
-    # 1. Check user-configured path first (ConfigMagicPath.ini — strictly validate filename == magick.exe)
+    # 1. Check user-configured path first (ConfigMagicPath.ini - strictly validate filename == magick.exe)
     $configPath = Join-Path $CurrentExtensionDataPath "ConfigMagicPath.ini"
     if ([System.IO.File]::Exists($configPath))
     {
@@ -301,7 +301,7 @@ function Invoke-GameMediaProcessor
     $bytesAfterTotal = 0L
     $cancelled = $false
 
-    $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged — $Operation ($MediaType)", $true)
+    $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged - $Operation ($MediaType)", $true)
     $progressOptions.IsIndeterminate = $false
 
     $PlayniteApi.Dialogs.ActivateGlobalProgress([System.Action[Playnite.SDK.GlobalProgressActionArgs]]{
@@ -333,7 +333,7 @@ function Invoke-GameMediaProcessor
                 }
 
                 $progress.CurrentProgressValue++
-                $progress.Text = "$Operation ($MediaType) — $($progress.CurrentProgressValue)/$($Games.Count): $($game.Name)"
+                $progress.Text = "$Operation ($MediaType) - $($progress.CurrentProgressValue)/$($Games.Count): $($game.Name)"
 
                 $rawPath = Get-GameMediaFilePath -Game $game -MediaType $MediaType
                 if (-not $rawPath)
@@ -608,7 +608,7 @@ function Invoke-RevertImages
     $failedCount = 0
     $cancelled = $false
 
-    $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged — Reverting $Operation ($MediaType)", $true)
+    $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged - Reverting $Operation ($MediaType)", $true)
     $progressOptions.IsIndeterminate = $false
 
     $PlayniteApi.Dialogs.ActivateGlobalProgress([System.Action[Playnite.SDK.GlobalProgressActionArgs]]{
@@ -626,7 +626,7 @@ function Invoke-RevertImages
             }
 
             $progress.CurrentProgressValue++
-            $progress.Text = "Reverting $Operation ($MediaType) — $($progress.CurrentProgressValue)/$($Games.Count): $($game.Name)"
+            $progress.Text = "Reverting $Operation ($MediaType) - $($progress.CurrentProgressValue)/$($Games.Count): $($game.Name)"
 
             $rawPath = Get-GameMediaFilePath -Game $game -MediaType $MediaType
             if (-not $rawPath -or $rawPath -match "^https?://")
@@ -702,12 +702,12 @@ function OpenMenu
             <TextBlock Grid.Row="0" Grid.Column="0" Text="Quick Preset" VerticalAlignment="Center" Margin="0,0,10,8" FontWeight="SemiBold"/>
             <ComboBox Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Name="CbQuickPreset" SelectedIndex="0" Height="28" Margin="0,0,0,8">
                 <ComboBoxItem Content="Custom (manual settings below)" Tag="custom"/>
-                <ComboBoxItem Content="★ Best Cache Saver — WebP 85% (Covers, strip EXIF, skip larger)" Tag="webp_covers"/>
-                <ComboBoxItem Content="★ Best Cache Saver — WebP 85% (Backgrounds, strip EXIF, skip larger)" Tag="webp_backgrounds"/>
-                <ComboBoxItem Content="★ Playnite Cover Standard — 600×900 Resize &amp; Crop (Center, Only Shrink)" Tag="cover_600x900"/>
-                <ComboBoxItem Content="★ Playnite Background HD — 1920×1080 Resize &amp; Crop (Center, Only Shrink)" Tag="bg_1920x1080"/>
-                <ComboBoxItem Content="★ Playnite Icon Crisp — 256×256 Resize (Keep Aspect, Only Shrink)" Tag="icon_256"/>
-                <ComboBoxItem Content="★ Logo Clean Trim — Remove Transparent Borders (ExtraMetadata Logos)" Tag="logo_trim"/>
+                <ComboBoxItem Content="Best Cache Saver - WebP 85% (Covers, strip EXIF, skip larger)" Tag="webp_covers"/>
+                <ComboBoxItem Content="Best Cache Saver - WebP 85% (Backgrounds, strip EXIF, skip larger)" Tag="webp_backgrounds"/>
+                <ComboBoxItem Content="Playnite Cover Standard - 600x900 Resize &amp; Crop (Center, Only Shrink)" Tag="cover_600x900"/>
+                <ComboBoxItem Content="Playnite Background HD - 1920x1080 Resize &amp; Crop (Center, Only Shrink)" Tag="bg_1920x1080"/>
+                <ComboBoxItem Content="Playnite Icon Crisp - 256x256 Resize (Keep Aspect, Only Shrink)" Tag="icon_256"/>
+                <ComboBoxItem Content="Logo Clean Trim - Remove Transparent Borders (ExtraMetadata Logos)" Tag="logo_trim"/>
             </ComboBox>
 
             <TextBlock Grid.Row="1" Grid.Column="0" Text="Game Selection" VerticalAlignment="Center" Margin="0,0,10,8"/>
@@ -813,7 +813,7 @@ function OpenMenu
             <StackPanel Margin="14">
                 <TextBlock Text="Rotate image hue by an angle between 0 and 360 degrees. Original images are backed up so you can revert later." TextWrapping="Wrap" Margin="0,0,0,14"/>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="Hue Shift (0–360°):" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Text="Hue Shift (0-360 deg):" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <TextBox Name="BoxColorShift" Width="75" Height="26" Text="90"/>
                 </StackPanel>
             </StackPanel>
@@ -904,7 +904,7 @@ function OpenMenu
         if ($detected) {
             $boxMagickPath.Text = $detected
         } else {
-            $boxMagickPath.Text = "Not found — click Browse... to select magick.exe"
+            $boxMagickPath.Text = "Not found - click Browse... to select magick.exe"
         }
     }
     & $updateMagickDisplay
