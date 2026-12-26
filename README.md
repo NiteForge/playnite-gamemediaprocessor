@@ -16,6 +16,8 @@
 
 ## ✨ Features
 
+- **6 Curated Quick Presets**: One-click dropdown for the best Playnite settings (*Cache Saver WebP 85% Covers/Backgrounds*, *Cover Standard `600×900`*, *Background HD `1920×1080`*, *Icon Crisp `256×256`*, *Logo Clean Trim*).
+- **Built-in ImageMagick Picker**: View, browse for, or download `magick.exe` directly inside the main dialog (auto-detected via Registry/`PATH` or saved persistently).
 - **9 Batch Image Tools**:
   - **Resize** — Scale images to target pixel dimensions with *Keep Aspect Ratio* and *Only Shrink* options.
   - **Resize & Crop** — Single-pass proportional fill and crop with selectable **Gravity** dropdown (`Center`, `North`, `South`, `East`, `West`, `NorthWest`, `NorthEast`, `SouthWest`, `SouthEast`) and preserved transparency.

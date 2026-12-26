@@ -48,7 +48,28 @@ function Get-BackupStats
 
 function Resolve-MagickExecutable
 {
-    # 1. Check Windows Registry (64-bit ImageMagick install)
+    param([switch]$NoPrompt)
+
+    # 1. Check user-configured path first (ConfigMagicPath.ini — strictly validate filename == magick.exe)
+    $configPath = Join-Path $CurrentExtensionDataPath "ConfigMagicPath.ini"
+    if ([System.IO.File]::Exists($configPath))
+    {
+        $saved = ([System.IO.File]::ReadAllLines($configPath) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+        if ($saved)
+        {
+            $saved = $saved.Trim()
+            $fileName = [System.IO.Path]::GetFileName($saved)
+            if ($fileName -ieq "magick.exe" -and [System.IO.File]::Exists($saved))
+            {
+                return $saved
+            }
+        }
+
+        try { [System.IO.File]::Delete($configPath) } catch { }
+        $__logger.Warn("Game Media Processor Reforged - Removed invalid or missing ConfigMagicPath.ini entry.")
+    }
+
+    # 2. Check Windows Registry (64-bit ImageMagick install)
     try
     {
         $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
@@ -80,7 +101,7 @@ function Resolve-MagickExecutable
     }
     catch { }
 
-    # 2. Check PATH
+    # 3. Check PATH
     $pathCmd = Get-Command "magick.exe" -ErrorAction SilentlyContinue
     if ($pathCmd -and $pathCmd.Source -and [System.IO.File]::Exists($pathCmd.Source))
     {
@@ -88,24 +109,7 @@ function Resolve-MagickExecutable
         return $pathCmd.Source
     }
 
-    # 3. Check saved config (strictly validate filename == magick.exe)
-    $configPath = Join-Path $CurrentExtensionDataPath "ConfigMagicPath.ini"
-    if ([System.IO.File]::Exists($configPath))
-    {
-        $saved = ([System.IO.File]::ReadAllLines($configPath) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
-        if ($saved)
-        {
-            $saved = $saved.Trim()
-            $fileName = [System.IO.Path]::GetFileName($saved)
-            if ($fileName -ieq "magick.exe" -and [System.IO.File]::Exists($saved))
-            {
-                return $saved
-            }
-        }
-
-        try { [System.IO.File]::Delete($configPath) } catch { }
-        $__logger.Warn("Game Media Processor Reforged - Removed invalid or missing ConfigMagicPath.ini entry.")
-    }
+    if ($NoPrompt) { return $null }
 
     # 4. Prompt user to select magick.exe
     $PlayniteApi.Dialogs.ShowMessage(
@@ -680,35 +684,56 @@ function OpenMenu
         <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
-    <!-- Scope & Media Selection -->
+    <!-- Scope, Presets & ImageMagick Configuration -->
     <Border Grid.Row="0" BorderBrush="{DynamicResource NormalBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,14">
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="150"/>
+                <ColumnDefinition Width="130"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <TextBlock Grid.Row="0" Grid.Column="0" Text="Game Selection" VerticalAlignment="Center" Margin="0,0,10,8"/>
-            <ComboBox Grid.Row="0" Grid.Column="1" Name="CbGameSelection" SelectedIndex="1" Height="28" Margin="0,0,14,8">
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Quick Preset" VerticalAlignment="Center" Margin="0,0,10,8" FontWeight="SemiBold"/>
+            <ComboBox Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Name="CbQuickPreset" SelectedIndex="0" Height="28" Margin="0,0,0,8">
+                <ComboBoxItem Content="Custom (manual settings below)" Tag="custom"/>
+                <ComboBoxItem Content="★ Best Cache Saver — WebP 85% (Covers, strip EXIF, skip larger)" Tag="webp_covers"/>
+                <ComboBoxItem Content="★ Best Cache Saver — WebP 85% (Backgrounds, strip EXIF, skip larger)" Tag="webp_backgrounds"/>
+                <ComboBoxItem Content="★ Playnite Cover Standard — 600×900 Resize &amp; Crop (Center, Only Shrink)" Tag="cover_600x900"/>
+                <ComboBoxItem Content="★ Playnite Background HD — 1920×1080 Resize &amp; Crop (Center, Only Shrink)" Tag="bg_1920x1080"/>
+                <ComboBoxItem Content="★ Playnite Icon Crisp — 256×256 Resize (Keep Aspect, Only Shrink)" Tag="icon_256"/>
+                <ComboBoxItem Content="★ Logo Clean Trim — Remove Transparent Borders (ExtraMetadata Logos)" Tag="logo_trim"/>
+            </ComboBox>
+
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="Game Selection" VerticalAlignment="Center" Margin="0,0,10,8"/>
+            <ComboBox Grid.Row="1" Grid.Column="1" Name="CbGameSelection" SelectedIndex="1" Height="28" Margin="0,0,14,8">
                 <ComboBoxItem Content="All games in database"/>
                 <ComboBoxItem Content="Selected Games"/>
             </ComboBox>
-            <CheckBox Grid.Row="0" Grid.Column="2" Name="CbNoBackup" IsChecked="False" Content="Skip Backup" VerticalAlignment="Center" Margin="0,0,0,8"
+            <CheckBox Grid.Row="1" Grid.Column="2" Name="CbNoBackup" IsChecked="False" Content="Skip Backup" VerticalAlignment="Center" Margin="0,0,0,8"
                       ToolTip="Do not save backup copies before modifying images (not recommended)."/>
 
-            <TextBlock Grid.Row="1" Grid.Column="0" Text="Media Type" VerticalAlignment="Center" Margin="0,0,10,0"/>
-            <ComboBox Grid.Row="1" Grid.Column="1" Name="CbMediaType" SelectedIndex="0" Height="28" Margin="0,0,14,0">
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="Media Type" VerticalAlignment="Center" Margin="0,0,10,8"/>
+            <ComboBox Grid.Row="2" Grid.Column="1" Name="CbMediaType" SelectedIndex="0" Height="28" Margin="0,0,14,8">
                 <ComboBoxItem Content="Cover Image"/>
                 <ComboBoxItem Content="Background Image"/>
                 <ComboBoxItem Content="Icon"/>
                 <ComboBoxItem Content="Logo (ExtraMetadata)"/>
             </ComboBox>
-            <TextBlock Grid.Row="1" Grid.Column="2" Name="TextBackupInfo" VerticalAlignment="Center" Opacity="0.75" FontSize="12" Text="Backups: 0"/>
+            <TextBlock Grid.Row="2" Grid.Column="2" Name="TextBackupInfo" VerticalAlignment="Center" Opacity="0.75" FontSize="12" Margin="0,0,0,8" Text="Backups: 0"/>
+
+            <TextBlock Grid.Row="3" Grid.Column="0" Text="ImageMagick" VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <TextBox Grid.Row="3" Grid.Column="1" Name="BoxMagickPath" Height="26" IsReadOnly="True" VerticalContentAlignment="Center" Margin="0,0,8,0"
+                     ToolTip="Path to magick.exe (detected automatically or set manually via Browse)."/>
+            <StackPanel Grid.Row="3" Grid.Column="2" Orientation="Horizontal">
+                <Button Name="ButtonBrowseMagick" Content="Browse..." Padding="10,4" Margin="0,0,6,0"/>
+                <Button Name="ButtonDownloadMagick" Content="Get IM7" Padding="8,4" ToolTip="Open official ImageMagick 7 Windows download page."/>
+            </StackPanel>
         </Grid>
     </Border>
 
@@ -840,10 +865,14 @@ function OpenMenu
     $xmlReader = [System.Xml.XmlNodeReader]::New($Xaml)
     $xmlForm = [Windows.Markup.XamlReader]::Load($xmlReader)
 
+    $cbQuickPreset = $xmlForm.FindName("CbQuickPreset")
     $cbGameSelection = $xmlForm.FindName("CbGameSelection")
     $cbMediaType = $xmlForm.FindName("CbMediaType")
     $cbNoBackup = $xmlForm.FindName("CbNoBackup")
     $textBackupInfo = $xmlForm.FindName("TextBackupInfo")
+    $boxMagickPath = $xmlForm.FindName("BoxMagickPath")
+    $buttonBrowseMagick = $xmlForm.FindName("ButtonBrowseMagick")
+    $buttonDownloadMagick = $xmlForm.FindName("ButtonDownloadMagick")
     $controlTools = $xmlForm.FindName("ControlTools")
     $boxResizeWidth = $xmlForm.FindName("BoxResizeWidth")
     $boxResizeHeight = $xmlForm.FindName("BoxResizeHeight")
@@ -869,6 +898,88 @@ function OpenMenu
         $textBackupInfo.Text = if ($stats.Count -gt 0) { "Backups: $($stats.Count) ($($stats.SizeMB) MB)" } else { "Backups: 0" }
     }
     & $updateBackupLabel
+
+    $updateMagickDisplay = {
+        $detected = Resolve-MagickExecutable -NoPrompt
+        if ($detected) {
+            $boxMagickPath.Text = $detected
+        } else {
+            $boxMagickPath.Text = "Not found — click Browse... to select magick.exe"
+        }
+    }
+    & $updateMagickDisplay
+
+    $buttonBrowseMagick.Add_Click({
+        $selected = $PlayniteApi.Dialogs.SelectFile("ImageMagick|magick.exe")
+        if ([string]::IsNullOrWhiteSpace($selected)) { return }
+        $selected = $selected.Trim()
+        if (([System.IO.Path]::GetFileName($selected) -ine "magick.exe") -or (-not [System.IO.File]::Exists($selected)))
+        {
+            $PlayniteApi.Dialogs.ShowErrorMessage("Please select a valid magick.exe file.", "Game Media Processor Reforged")
+            return
+        }
+        [System.IO.Directory]::CreateDirectory($CurrentExtensionDataPath) | Out-Null
+        $cfgPath = Join-Path $CurrentExtensionDataPath "ConfigMagicPath.ini"
+        [System.IO.File]::WriteAllText($cfgPath, $selected, [System.Text.Encoding]::UTF8)
+        & $updateMagickDisplay
+    })
+
+    $buttonDownloadMagick.Add_Click({
+        Start-Process "https://imagemagick.org/script/download.php#windows"
+    })
+
+    $cbQuickPreset.Add_SelectionChanged({
+        $item = $cbQuickPreset.SelectedItem
+        if (-not $item -or -not $item.Tag) { return }
+        switch ([string]$item.Tag)
+        {
+            "webp_covers" {
+                $cbMediaType.SelectedIndex = 0
+                $controlTools.SelectedIndex = 8
+                $cbOptFormat.SelectedIndex = 0
+                $cbOptQuality.SelectedIndex = 1
+                $cbOptStrip.IsChecked = $true
+                $cbOptSkipLarger.IsChecked = $true
+            }
+            "webp_backgrounds" {
+                $cbMediaType.SelectedIndex = 1
+                $controlTools.SelectedIndex = 8
+                $cbOptFormat.SelectedIndex = 0
+                $cbOptQuality.SelectedIndex = 1
+                $cbOptStrip.IsChecked = $true
+                $cbOptSkipLarger.IsChecked = $true
+            }
+            "cover_600x900" {
+                $cbMediaType.SelectedIndex = 0
+                $controlTools.SelectedIndex = 1
+                $boxCropWidth.Text = "600"
+                $boxCropHeight.Text = "900"
+                $cbCropGravity.SelectedIndex = 0
+                $cbCropShrink.IsChecked = $true
+            }
+            "bg_1920x1080" {
+                $cbMediaType.SelectedIndex = 1
+                $controlTools.SelectedIndex = 1
+                $boxCropWidth.Text = "1920"
+                $boxCropHeight.Text = "1080"
+                $cbCropGravity.SelectedIndex = 0
+                $cbCropShrink.IsChecked = $true
+            }
+            "icon_256" {
+                $cbMediaType.SelectedIndex = 2
+                $controlTools.SelectedIndex = 0
+                $boxResizeWidth.Text = "256"
+                $boxResizeHeight.Text = "256"
+                $cbKeepAspect.IsChecked = $true
+                $cbResizeShrink.IsChecked = $true
+            }
+            "logo_trim" {
+                $cbMediaType.SelectedIndex = 3
+                $controlTools.SelectedIndex = 2
+                $cbTrimTrans.IsChecked = $true
+            }
+        }
+    })
 
     $getSelectedGames = {
         if ($cbGameSelection.SelectedIndex -eq 0) { return @($PlayniteApi.Database.Games) }
@@ -1032,8 +1143,8 @@ function OpenMenu
 
     $window = $PlayniteApi.Dialogs.CreateWindow($windowOptions)
     $window.Content = $xmlForm
-    $window.Width = 620
-    $window.Height = 430
+    $window.Width = 660
+    $window.Height = 500
     $window.Title = "Game Media Processor Reforged"
     $window.Owner = $PlayniteApi.Dialogs.GetCurrentAppWindow()
     $window.WindowStartupLocation = "CenterOwner"
