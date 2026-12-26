@@ -1,1490 +1,905 @@
+﻿# Game Media Processor Reforged
+# Playnite Script Extension for batch processing game media using ImageMagick 7.
+# Maintained by gOOvER (NiteForge) — originally created by azuravian.
+
 function GetMainMenuItems
 {
-    param(
-        $getMainMenuItemsArgs
-    )
+    param($getMainMenuItemsArgs)
 
-    $menuItem1 = New-Object Playnite.SDK.Plugins.ScriptMainMenuItem
-    $menuItem1.Description = "Open Media Processor"
-	$menuItem1.FunctionName = "OpenMenu"
-    $menuItem1.MenuSection = "@Game Media Tools"
-
-    return $menuItem1
+    $menuItem = New-Object Playnite.SDK.Plugins.ScriptMainMenuItem
+    $menuItem.Description = "Open Media Processor (Reforged)"
+    $menuItem.FunctionName = "OpenMenu"
+    $menuItem.MenuSection = "@Game Media Tools"
+    return $menuItem
 }
 
 function GetGameMenuItems
 {
+    param($getGameMenuItemsArgs)
+
+    $menuItem = New-Object Playnite.SDK.Plugins.ScriptGameMenuItem
+    $menuItem.Description = "Process Game Media (Reforged)"
+    $menuItem.FunctionName = "OpenMenu"
+    $menuItem.MenuSection = "@Game Media Tools"
+    return $menuItem
+}
+
+function Get-BackupStats
+{
+    $backupRoot = Join-Path $CurrentExtensionDataPath "ImagesBU"
+    if (-not [System.IO.Directory]::Exists($backupRoot))
+    {
+        return [PSCustomObject]@{ Count = 0; SizeMB = 0.0; Root = $backupRoot }
+    }
+
+    $files = [System.IO.Directory]::GetFiles($backupRoot, "*", [System.IO.SearchOption]::AllDirectories)
+    $totalBytes = 0L
+    foreach ($f in $files)
+    {
+        try { $totalBytes += ([System.IO.FileInfo]::new($f)).Length } catch { }
+    }
+
+    return [PSCustomObject]@{
+        Count  = $files.Length
+        SizeMB = [math]::Round($totalBytes / 1MB, 2)
+        Root   = $backupRoot
+    }
+}
+
+function Resolve-MagickExecutable
+{
+    # 1. Check Windows Registry (64-bit ImageMagick install)
+    try
+    {
+        $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
+            [Microsoft.Win32.RegistryHive]::LocalMachine,
+            [Microsoft.Win32.RegistryView]::Registry64
+        )
+        try
+        {
+            $subKey = $baseKey.OpenSubKey("Software\ImageMagick\Current")
+            if ($subKey)
+            {
+                try
+                {
+                    $binPath = $subKey.GetValue("BinPath")
+                    if ($binPath)
+                    {
+                        $candidate = Join-Path $binPath "magick.exe"
+                        if ([System.IO.File]::Exists($candidate))
+                        {
+                            $__logger.Info("Game Media Processor Reforged - Found magick.exe via registry: $candidate")
+                            return $candidate
+                        }
+                    }
+                }
+                finally { $subKey.Dispose() }
+            }
+        }
+        finally { $baseKey.Dispose() }
+    }
+    catch { }
+
+    # 2. Check PATH
+    $pathCmd = Get-Command "magick.exe" -ErrorAction SilentlyContinue
+    if ($pathCmd -and $pathCmd.Source -and [System.IO.File]::Exists($pathCmd.Source))
+    {
+        $__logger.Info("Game Media Processor Reforged - Found magick.exe in PATH: $($pathCmd.Source)")
+        return $pathCmd.Source
+    }
+
+    # 3. Check saved config (strictly validate filename == magick.exe)
+    $configPath = Join-Path $CurrentExtensionDataPath "ConfigMagicPath.ini"
+    if ([System.IO.File]::Exists($configPath))
+    {
+        $saved = ([System.IO.File]::ReadAllLines($configPath) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+        if ($saved)
+        {
+            $saved = $saved.Trim()
+            $fileName = [System.IO.Path]::GetFileName($saved)
+            if ($fileName -ieq "magick.exe" -and [System.IO.File]::Exists($saved))
+            {
+                return $saved
+            }
+        }
+
+        try { [System.IO.File]::Delete($configPath) } catch { }
+        $__logger.Warn("Game Media Processor Reforged - Removed invalid or missing ConfigMagicPath.ini entry.")
+    }
+
+    # 4. Prompt user to select magick.exe
+    $PlayniteApi.Dialogs.ShowMessage(
+        "ImageMagick (magick.exe) was not found automatically.`nPlease select your magick.exe executable.",
+        "Game Media Processor Reforged"
+    )
+    $selected = $PlayniteApi.Dialogs.SelectFile("ImageMagick|magick.exe")
+    if ([string]::IsNullOrWhiteSpace($selected))
+    {
+        return $null
+    }
+
+    $selected = $selected.Trim()
+    if (([System.IO.Path]::GetFileName($selected) -ine "magick.exe") -or (-not [System.IO.File]::Exists($selected)))
+    {
+        $PlayniteApi.Dialogs.ShowErrorMessage(
+            "The selected file is not a valid magick.exe executable.",
+            "Game Media Processor Reforged"
+        )
+        return $null
+    }
+
+    [System.IO.Directory]::CreateDirectory($CurrentExtensionDataPath) | Out-Null
+    [System.IO.File]::WriteAllText($configPath, $selected, [System.Text.Encoding]::UTF8)
+    $__logger.Info("Game Media Processor Reforged - Saved magick.exe path: $selected")
+    return $selected
+}
+
+function Invoke-Magick
+{
     param(
-        $getGameMenuItemsArgs
+        [string]$MagickPath,
+        [string[]]$Arguments
     )
 
-    $menuItem1 = New-Object Playnite.SDK.Plugins.ScriptGameMenuItem
-    $menuItem1.Description = "Process Game Media"
-	$menuItem1.FunctionName = "OpenMenu"
-    $menuItem1.MenuSection = "@Game Media Tools"
-
-    return $menuItem1
-}
-
-function OpenMenu
-{
-	param(
-        $scriptMainMenuItemActionArgs
-    )
-	
-    # Load assemblies
-    Add-Type -AssemblyName PresentationCore
-    Add-Type -AssemblyName PresentationFramework
-    
-    # Set Xaml
-    [xml]$Xaml = @"
-<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-    <Grid.Resources>
-        <Style TargetType="TextBlock" BasedOn="{StaticResource BaseTextBlockStyle}" />
-    </Grid.Resources>
-    <Border Margin="40,50,273.6,0" VerticalAlignment="Top" Height="25" Width="180" HorizontalAlignment="Left">
-        <TextBlock TextWrapping="Wrap" Text="Game Selection" VerticalAlignment="Center" Width="180"/>
-    </Border>
-    <CheckBox Name="cbnobackup" IsChecked="False" Content="Don't Backup Images" Margin="245,15,0,0" VerticalAlignment="Top"/>
-	<ComboBox Name="CbGameSelection" SelectedIndex="1" HorizontalAlignment="Left" Margin="245,50,0,0" VerticalAlignment="Top" Height="25" Width="200">
-        <ComboBoxItem Content="All games in database" HorizontalAlignment="Stretch"/>
-        <ComboBoxItem Content="Selected Games" HorizontalAlignment="Stretch"/>
-    </ComboBox>
-    <Border Margin="40,90,273.6,0" VerticalAlignment="Top" Width="180" Height="25" HorizontalAlignment="Left">
-        <TextBlock TextWrapping="Wrap" Text="Media type selection" VerticalAlignment="Center" Margin="0,4,-0.6,4.8" Width="180"/>
-    </Border>
-    <ComboBox Name="CbMediaType" SelectedIndex="0" HorizontalAlignment="Left" Margin="245,90,0,0" VerticalAlignment="Top" Width="200" Height="25">
-        <ComboBoxItem Content="Cover Image" HorizontalAlignment="Stretch"/>
-        <ComboBoxItem Content="Background Image" HorizontalAlignment="Stretch"/>
-        <ComboBoxItem Content="Icon" HorizontalAlignment="Stretch"/>
-		<ComboBoxItem Content="Logo" HorizontalAlignment="Stretch"/>
-    </ComboBox>
-	
-	<TabControl Name="ControlTools" HorizontalAlignment="Left" Height="205" Margin="40,143,34.6,44" VerticalAlignment="Top">
-		<TabItem Header="Resize">
-			<Grid>
-				<TextBlock HorizontalAlignment="Left" Margin="17,20,0,0" TextWrapping="Wrap" Text="Description:" VerticalAlignment="Top" Height="20" FontWeight="Bold"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,40,0,0" TextWrapping="Wrap" Text="This tool will resize images of the selected type and games.  Set max width and height below.  Images will retain their current aspect ratio." VerticalAlignment="Top" Width="500"/>
-				<TextBox Name="BoxResizeWidth" HorizontalAlignment="Left" Height="25" Margin="77,119,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="50"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,90,0,0" TextWrapping="Wrap" VerticalAlignment="Top" Width="260" Height="20"><Run Text="Enter "/><Run Text="resolution in pixels"/></TextBlock>
-				<TextBox Name="BoxResizeHeight" HorizontalAlignment="Left" Height="25" Margin="197,119,0,-11.8" TextWrapping="Wrap" Text="" VerticalAlignment="Top" Width="50"/>
-				<CheckBox Name="cbkeepaspect" IsChecked="True" Content="Keep Aspect Ratio" Margin = "257,112,0,-11.8" VerticalAlignment="Top" Height="20"/>
-				<CheckBox Name="cbresizeshrink" IsChecked="True" Content="Only Shrink" Margin = "257,137,0,-11.8" VerticalAlignment="Top" Height="20"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,124,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="60" Height="20" Text="Width"/>
-				<TextBlock HorizontalAlignment="Left" Margin="137,124,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="60" Height="20" Text="Height"/>
-			</Grid>
-		</TabItem>
-		<TabItem Header="Resize and Crop">
-			<Grid>
-				<TextBlock HorizontalAlignment="Left" Margin="17,20,0,0" TextWrapping="Wrap" Text="Description:" VerticalAlignment="Top" Height="20" FontWeight="Bold"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,40,0,0" TextWrapping="Wrap" Text="This tool will resize images of the selected type and games.  Set width and height below.  Images will be cropped to meet the input aspect ratio." VerticalAlignment="Top" Width="500"/>
-				<TextBox Name="BoxCropWidth" HorizontalAlignment="Left" Height="25" Margin="77,119,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="50"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,90,0,0" TextWrapping="Wrap" VerticalAlignment="Top" Width="260" Height="20"><Run Text="Enter "/><Run Text="resolution in pixels"/></TextBlock>
-				<TextBox Name="BoxCropHeight" HorizontalAlignment="Left" Height="25" Margin="197,119,0,-11.8" TextWrapping="Wrap" Text="" VerticalAlignment="Top" Width="50"/>
-				<TextBox Name="BoxCropGravity" HorizontalAlignment="Left" Height="25" Margin="317,119,0,-11.8" TextWrapping="Wrap" Text="Center" VerticalAlignment="Top" Width="80"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,124,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="60" Height="20" Text="Width"/>
-				<TextBlock HorizontalAlignment="Left" Margin="137,124,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="60" Height="20" Text="Height"/>
-				<TextBlock HorizontalAlignment="Left" Margin="257,124,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="60" Height="20" Text="Gravity"/>
-				<CheckBox Name="cbcropshrink" IsChecked="True" Content="Only Shrink" Margin = "287,152,0,-11.8" VerticalAlignment="Top" Height="20"/>
-			</Grid>
-		</TabItem>
-		<TabItem Header="Trim">
-			<Grid>
-				<TextBlock HorizontalAlignment="Left" Margin="17,20,0,0" TextWrapping="Wrap" Text="Description:" VerticalAlignment="Top" Height="20" FontWeight="Bold"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,40,0,0" TextWrapping="Wrap" Text="This tool will trim the borders of an image.  For example, if an image has a colored (or transparent) border, this will remove the border from each edge." VerticalAlignment="Top" Width="500"/>
-				<CheckBox Name="cbtrimtrans" IsChecked="True" Content="Only Transparent" Margin = "257,92,0,-11.8" VerticalAlignment="Top" Height="20"/>
-			</Grid>
-		</TabItem>
-		<TabItem Header="Flip">
-			<Grid>
-				<TextBlock HorizontalAlignment="Left" Margin="17,20,0,0" TextWrapping="Wrap" Text="Description:" VerticalAlignment="Top" Height="20" FontWeight="Bold"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,40,0,0" TextWrapping="Wrap" Text="This tool will Flip the image along the horizontal access.  It will save the original images so you can revert later if necessary." VerticalAlignment="Top" Width="500"/>
-			</Grid>
-		</TabItem>
-		<TabItem Header="Fade">
-			<Grid>
-				<TextBlock HorizontalAlignment="Left" Margin="17,20,0,0" TextWrapping="Wrap" Text="Description:" VerticalAlignment="Top" Height="20" FontWeight="Bold"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,40,0,0" TextWrapping="Wrap" Text="This tool will fade the edges of images of the selected type and games.  Set the level of fade in pixels below.  This must be a whole number greater than 0.  It will save the original images so you can revert later if necessary." VerticalAlignment="Top" Width="500"/>
-				<TextBox Name="BoxFadeEdges" HorizontalAlignment="Left" Height="25" Margin="97,119,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="50"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,124,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="80" Height="20" Text="Fade Level"/>
-			</Grid>
-		</TabItem>
-		<TabItem Header="Grayscale">
-			<Grid>
-				<TextBlock HorizontalAlignment="Left" Margin="17,20,0,0" TextWrapping="Wrap" Text="Description:" VerticalAlignment="Top" Height="20" FontWeight="Bold"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,40,0,0" TextWrapping="Wrap" Text="This tool will convert selected images to grayscale.  It will save the color images so you can revert later if necessary." VerticalAlignment="Top" Width="500"/>
-			</Grid>
-		</TabItem>
-		<TabItem Header="Colorshift">
-			<Grid>
-				<TextBlock HorizontalAlignment="Left" Margin="17,20,0,0" TextWrapping="Wrap" Text="Description:" VerticalAlignment="Top" Height="20" FontWeight="Bold"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,40,0,0" TextWrapping="Wrap" Text="This tool will shift colors of images of the selected type and games.  Set the colorshift below.  This must be a number between 0 and 360.  It will save the original images so you can revert later if necessary." VerticalAlignment="Top" Width="500"/>
-				<TextBox Name="BoxColorShift" HorizontalAlignment="Left" Height="25" Margin="77,119,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="50"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,124,0,-11.8" TextWrapping="Wrap" VerticalAlignment="Top" Width="60" Height="20" Text="Colorshift"/>
-			</Grid>
-		</TabItem>
-		<TabItem Header="Invert">
-			<Grid>
-				<TextBlock HorizontalAlignment="Left" Margin="17,20,0,0" TextWrapping="Wrap" Text="Description:" VerticalAlignment="Top" Height="20" FontWeight="Bold"/>
-				<TextBlock HorizontalAlignment="Left" Margin="17,40,0,0" TextWrapping="Wrap" Text="This tool will invert the colors of images of the selected type and games.  Set the colorshift below.  This must be a number between 0 and 360.  It will save the original images so you can revert later if necessary." VerticalAlignment="Top" Width="500"/>
-			</Grid>
-		</TabItem>
-	</TabControl>
-    <StackPanel Orientation="Horizontal" Margin="100,370,0,0">
-		<Border BorderBrush="{DynamicResource NormalBorderBrush}" BorderThickness="1" Margin="0,0,40,25" CornerRadius="8">
-			<Button Content="Process Images" VerticalAlignment="Top" Name="ButtonProcessImages" IsDefault="True"/>
-		</Border>
-		<Border BorderBrush="{DynamicResource NormalBorderBrush}" BorderThickness="1" Margin="0,0,40,25" CornerRadius="8">
-			<Button Content="Revert Images" VerticalAlignment="Top" Name="ButtonRevertImages" IsDefault="False"/>
-		</Border>
-		<Border BorderBrush="{DynamicResource NormalBorderBrush}" BorderThickness="1" Margin="0,0,40,25" CornerRadius="8">
-			<Button Content="Delete Backup" VerticalAlignment="Top" Name="ButtonDelBackup" IsDefault="False"/>
-		</Border>
-	</StackPanel>
-</Grid>
-"@
-
-    # Load the xaml for controls
-    $XMLReader = [System.Xml.XmlNodeReader]::New($Xaml)
-    $XMLForm = [Windows.Markup.XamlReader]::Load($XMLReader)
-
-    # Make variables for each control
-    $Xaml.FirstChild.SelectNodes("//*[@Name]") | ForEach-Object {Set-Variable -Name $_.Name -Value $XMLForm.FindName($_.Name) }
-
-    # Set Window creation options
-    $WindowCreationOptions = New-Object Playnite.SDK.WindowCreationOptions
-    $WindowCreationOptions.ShowCloseButton = $true
-    $WindowCreationOptions.ShowMaximizeButton = $False
-    $WindowCreationOptions.ShowMinimizeButton = $False
-	
-	# Create window
-    $Window = $PlayniteApi.Dialogs.CreateWindow($WindowCreationOptions)
-    $Window.Content = $XMLForm
-    $Window.Width = 600
-    $Window.Height = 450
-    $Window.Title = "Game Media Processor"
-    $Window.WindowStartupLocation = "CenterScreen"
-
-    # Handler for pressing "Process Images" button
-    
-	$ButtonProcessImages.Add_Click(
+    try
     {
-        # Get the variables from the controls
-        $GameSelection = $CbGameSelection.SelectedIndex
-        $MediaTypeSelection = $CbMediaType.SelectedIndex
-		$ToolSelection = $ControlTools.SelectedIndex
-		$Operation = ""
-
-        # Set GameDatabase
-        switch ($GameSelection) {
-            0 {
-                $GameDatabase = $PlayniteApi.Database.Games
-                $__logger.Info("Game Media Processor - Game Selection: `"AllGames`"")
-            }
-            1 {
-                $GameDatabase = $PlayniteApi.MainView.SelectedGames
-                $__logger.Info("Game Media Processor - Game Selection: `"SelectedGames`"")
-            }
-        }
-
-        # Set Media Type
-        switch ($MediaTypeSelection) {
-            0 { 
-                $MediaType = "Cover"
-                $OptimizedSize = 1
-                $__logger.Info("Game Media Processor - Media Selection: `"$MediaType`"")
-            }
-            1 {
-                $MediaType = "Background"
-                $OptimizedSize = 4
-                $__logger.Info("Game Media Processor - Media Selection: `"$MediaType`"")
-            }
-            2 {
-                $MediaType = "Icon"
-                $OptimizedSize = 0.1
-                $__logger.Info("Game Media Processor - Media Selection: `"$MediaType`"")
-            }
-			3 {
-				$MediaType = "Logo"
-                $OptimizedSize = 0.2
-                $__logger.Info("Game Media Processor - Media Selection: `"$MediaType`"")
-			}
-        }
-
-        # Set Parameters
-		switch ($ToolSelection) {
-			0 { # Tool #0: Resize
-					
-				$__logger.Info("Game Media Processor - Tool Selection: `"Resize`"")
-				$Width = $BoxResizeWidth.Text
-				$Height = $BoxResizeHeight.Text
-
-				if ( ($Width -match "^\d+$") -and ($Height -match "^\d+$") )
-				{
-					# Set tag Name
-					$TagTitle = "Resize"
-					$TagDescription = "$Width`x$height"
-					$TagName = "$TagTitle`: $MediaType $TagDescription"
-					
-					# Set function to determine tag operation
-					$ToolFunctionName = "ToolResize"
-					$AdditionalOperation = "GetDimensions"
-					$ExtraParameters = @(
-						$Width,
-						$Height
-					)
-
-					# Start Game Media Processor function
-					$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation, $ExtraParameters`"")
-					Invoke-GameMediaProcessor $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation $ExtraParameters
-				}
-				else
-				{
-					$__logger.Info("Game Media Processor - Invalid Input `"$Width`", `"$Height`"")
-					$PlayniteApi.Dialogs.ShowMessage("Invalid Input in Width and height Input boxes.", "Game Media Processor");
-				}
-			}
-			1 { # Tool #1: Resize & Crop
-					
-				$__logger.Info("Game Media Processor - Tool Selection: `"Resize and Crop`"")
-				$Width = $BoxCropWidth.Text
-				$Height = $BoxCropHeight.Text
-				$Gravity = $BoxCropGravity.Text
-				$GravityOptions = @(
-					"Northwest",
-					"North",
-					"Northeast",
-					"East",
-					"Southeast",
-					"South",
-					"Southwest",
-					"West",
-					"Center"
-				)
-
-				if ( ($Width -match "^\d+$") -and ($Height -match "^\d+$") )
-				{
-					# Set tag Name
-					$TagTitle = "Resize and Crop"
-					$TagDescription = "$Width`x$height"
-					$TagName = "$TagTitle`: $MediaType $TagDescription"
-					
-					# Set function to determine tag operation
-					$ToolFunctionName = "ToolResizeCrop"
-					$AdditionalOperation = "GetDimensions"
-					$ExtraParameters = @(
-						$Width,
-						$Height,
-						$Gravity
-					)
-					
-					if ($GravityOptions.Contains($Gravity))
-					{
-						# Start Game Media Processor function
-						$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation, $ExtraParameters`"")
-						Invoke-GameMediaProcessor $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation $ExtraParameters
-					}
-					else
-					{
-						$__Logger.Info("Game Media Processor - Invalid Input `"$Gravity`"")
-						$PlayniteApi.Dialogs.ShowMessage("Invalid Input in Gravity Input box.", "Game Media Processor");
-					}
-					
-				}
-				else
-				{
-					$__logger.Info("Game Media Processor - Invalid Input `"$Width`", `"$Height`"")
-					$PlayniteApi.Dialogs.ShowMessage("Invalid Input in Width and height Input boxes.", "Game Media Processor");
-				}
-			}
-			2 { # Tool #2: Trim
-                
-                $__logger.Info("Game Media Processor - Tool Selection: `"Trim`"")
-                
-                # Set tag Name
-                $TagTitle = "Trim"
-                $TagDescription = ""
-                $TagName = "$TagTitle`: $MediaType $TagDescription"
-                
-                # Set function to determine tag operation
-                $ToolFunctionName = "ToolTrim"
-				$AdditionalOperation = "GetDimensions"
-				                
-                # Start Game Media Processor function
-                $__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-GameMediaProcessor $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-            }
-			3 { # Tool #3: Flip
-                
-                $__logger.Info("Game Media Processor - Tool Selection: `"Flip`"")
-                
-                # Set tag Name
-                $TagTitle = "Flip"
-                $TagDescription = ""
-                $TagName = "$TagTitle`: $MediaType $TagDescription"
-                
-                # Set function to determine tag operation
-                $ToolFunctionName = "ToolFlip"
-				$AdditionalOperation = "GetDimensions"
-				                
-                # Start Game Media Processor function
-                $__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-GameMediaProcessor $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-            }
-			4 { # Tool #4: Fade
-					
-				$__logger.Info("Game Media Processor - Tool Selection: `"Fade`"")
-				$FadeLevel = $BoxFadeEdges.Text
-				
-				if (($FadeLevel -match "^\d+$") -and ([int]$FadeLevel -gt 0))
-				{
-					# Set tag Name
-					$TagTitle = "Fade"
-					$TagDescription = "$FadeLevel"
-					$TagName = "$TagTitle`: $MediaType $TagDescription"
-					
-					# Set function to determine tag operation
-					$ToolFunctionName = "ToolFade"
-					$AdditionalOperation = "GetDimensions"
-					$ExtraParameters = @(
-						$FadeLevel
-					)
-
-					# Start Game Media Processor function
-					$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation, $ExtraParameters`"")
-					Invoke-GameMediaProcessor $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation $ExtraParameters
-				}
-				else
-				{
-					$__logger.Info("Game Media Processor - Invalid Input `"$FadeLevel`"")
-					$PlayniteApi.Dialogs.ShowMessage("Invalid Input in Fade Level Input box.", "Game Media Processor");
-				}
-			}
-			5 { # Tool #5: Grayscale
-                
-                $__logger.Info("Game Media Processor - Tool Selection: `"Grayscale`"")
-                
-                # Set tag Name
-                $TagTitle = "Grayscale"
-                $TagDescription = ""
-                $TagName = "$TagTitle`: $MediaType $TagDescription"
-                
-                # Set function to determine tag operation
-                $ToolFunctionName = "ToolGrayscale"
-				$AdditionalOperation = "GetDimensions"
-				                
-                # Start Game Media Processor function
-                $__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-GameMediaProcessor $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-            }
-			6 { # Tool #6: Colorshift
-					
-				$__logger.Info("Game Media Processor - Tool Selection: `"Colorshift`"")
-				if ([float]$BoxColorShift.Text -lt 180)
-				{
-					$ColorAngle = ((([float]$BoxColorShift.Text * 100)/180) + 100)
-				}
-				else
-				{
-					$ColorAngle = ((([float]$BoxColorShift.Text * 100)/180) - 100)
-				}
-				$ColorAngle = [math]::Round($ColorAngle,2)
-				
-				if ($ColorAngle -le 200 -and $ColorAngle -ge 0)
-				{
-					# Set tag Name
-					$TagTitle = "Colorshift"
-					$TagDescription = "$ColorAngle"
-					$TagName = "$TagTitle`: $MediaType $TagDescription"
-					
-					# Set function to determine tag operation
-					$ToolFunctionName = "ToolColorShift"
-					$AdditionalOperation = "GetDimensions"
-					$ExtraParameters = @(
-						$ColorAngle
-					)
-
-					# Start Game Media Processor function
-					$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation, $ExtraParameters`"")
-					Invoke-GameMediaProcessor $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation $ExtraParameters
-				}
-				else
-				{
-					$__logger.Info("Game Media Processor - Invalid Input `"$Colorshift`"")
-					$PlayniteApi.Dialogs.ShowMessage("Invalid Input in Colorshift Input box.", "Colorshift");
-				}
-			}
-			7 { # Tool #7: Invert
-				
-				$__logger.Info("Game Media Processor - Tool Selection: `"Invert`"")
-				
-				# Set tag Name
-				$TagTitle = "Invert"
-				$TagDescription = ""
-				$TagName = "$TagTitle`: $MediaType $TagDescription"
-				
-				# Set function to determine tag operation
-				$ToolFunctionName = "ToolInvert"
-				$AdditionalOperation = "GetDimensions"
-				                
-				# Start Game Media Processor function
-				$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-GameMediaProcessor $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-			}
-		}
-    })
-	
-	# Handler for pressing "Revert Images" button
-    $ButtonRevertImages.Add_Click(
-    {
-        # Get the variables from the controls
-        $GameSelection = $CbGameSelection.SelectedIndex
-        $MediaTypeSelection = $CbMediaType.SelectedIndex
-		$ToolSelection = $ControlTools.SelectedIndex
-
-        # Set GameDatabase
-        switch ($GameSelection) {
-            0 {
-                $GameDatabase = $PlayniteApi.Database.Games
-                $__logger.Info("Game Media Processor - Game Selection: `"AllGames`"")
-            }
-            1 {
-                $GameDatabase = $PlayniteApi.MainView.SelectedGames
-                $__logger.Info("Game Media Processor - Game Selection: `"SelectedGames`"")
-            }
-        }
-
-        # Set Media Type
-        switch ($MediaTypeSelection) {
-            0 { 
-                $MediaType = "Cover"
-                $OptimizedSize = 1
-                $__logger.Info("Game Media Processor - Media Selection: `"$MediaType`"")
-            }
-            1 {
-                $MediaType = "Background"
-                $OptimizedSize = 4
-                $__logger.Info("Game Media Processor - Media Selection: `"$MediaType`"")
-            }
-            2 {
-                $MediaType = "Icon"
-                $OptimizedSize = 0.1
-                $__logger.Info("Game Media Processor - Media Selection: `"$MediaType`"")
-            }
-			3 {
-                $MediaType = "Logo"
-                $OptimizedSize = 0.2
-                $__logger.Info("Game Media Processor - Media Selection: `"$MediaType`"")
-            }
-        }
-
-        # Set Parameters
-		switch ($ToolSelection) {
-			0 { # Tool #0: Resize
-					
-				$__logger.Info("Game Media Processor - Tool Selection: `"Resize`"")
-				# Set tag Name
-				$TagTitle = "Resize Revert"
-				$TagName = "$TagTitle`: $MediaType $TagDescription"
-				
-				# Set function to determine tag operation
-				$ToolFunctionName = "ToolResizeRevert"
-				$AdditionalOperation = "GetDimensions"
-				
-					# Start Game Media Processor function
-					$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-					Invoke-RevertImages $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-			}
-			1 { # Tool #1: Resize and Crop
-					
-				$__logger.Info("Game Media Processor - Tool Selection: `"Resize and Crop`"")
-				# Set tag Name
-				$TagTitle = "Resize and Crop Revert"
-				$TagName = "$TagTitle`: $MediaType $TagDescription"
-				
-				# Set function to determine tag operation
-				$ToolFunctionName = "ToolResizeCropRevert"
-				$AdditionalOperation = "GetDimensions"
-				
-					# Start Game Media Processor function
-					$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-					Invoke-RevertImages $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-			}
-			2 { # Tool #2: Trim
-                
-                $__logger.Info("Game Media Processor - Tool Selection: `"Trim`"")
-                
-                # Set tag Name
-                $TagTitle = "Trim Revert"
-                $TagDescription = ""
-                $TagName = "$TagTitle`: $MediaType $TagDescription"
-                
-                # Set function to determine tag operation
-                $ToolFunctionName = "ToolTrimRevert"
-				$AdditionalOperation = "GetDimensions"
-                
-                
-                # Start Game Media Processor function
-                $__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-RevertImages $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-            }
-			3 { # Tool #3: Flip
-                
-                $__logger.Info("Game Media Processor - Tool Selection: `"Flip`"")
-                
-                # Set tag Name
-                $TagTitle = "Flip Revert"
-                $TagDescription = ""
-                $TagName = "$TagTitle`: $MediaType $TagDescription"
-                
-                # Set function to determine tag operation
-                $ToolFunctionName = "ToolFlipRevert"
-				$AdditionalOperation = "GetDimensions"
-                
-                
-                # Start Game Media Processor function
-                $__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-RevertImages $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-            }
-			4 { # Tool #4: Fade
-                
-                $__logger.Info("Game Media Processor - Tool Selection: `"Fade`"")
-                
-                # Set tag Name
-                $TagTitle = "Fade Revert"
-                $TagDescription = ""
-                $TagName = "$TagTitle`: $MediaType $TagDescription"
-                
-                # Set function to determine tag operation
-                $ToolFunctionName = "ToolFadeRevert"
-				$AdditionalOperation = "GetDimensions"
-                
-                
-                # Start Game Media Processor function
-                $__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-RevertImages $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-            }
-			5 { # Tool #5: Grayscale
-                
-                $__logger.Info("Game Media Processor - Tool Selection: `"Grayscale`"")
-                
-                # Set tag Name
-                $TagTitle = "Grayscale Revert"
-                $TagDescription = ""
-                $TagName = "$TagTitle`: $MediaType $TagDescription"
-                
-                # Set function to determine tag operation
-                $ToolFunctionName = "ToolGrayscaleRevert"
-				$AdditionalOperation = "GetDimensions"
-                
-                
-                # Start Game Media Processor function
-                $__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-RevertImages $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-            }
-			6 { # Tool #6: Colorshift
-					
-				$__logger.Info("Game Media Processor - Tool Selection: `"Colorshift`"")
-				
-				# Set tag Name
-				$TagTitle = "Colorshift"
-				$TagDescription = "$ColorAngle"
-				$TagName = "$TagTitle`: $MediaType $TagDescription"
-				
-				# Set function to determine tag operation
-				$ToolFunctionName = "ToolColorShiftRevert"
-				$AdditionalOperation = "GetDimensions"
-				
-				# Start Game Media Processor function
-				$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-RevertImages $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-			}
-			7 { # Tool #7: Invert
-				
-				$__logger.Info("Game Media Processor - Tool Selection: `"Invert`"")
-				
-				# Set tag Name
-				$TagTitle = "Invert Revert"
-				$TagDescription = ""
-				$TagName = "$TagTitle`: $MediaType $TagDescription"
-				
-				# Set function to determine tag operation
-				$ToolFunctionName = "ToolInvertRevert"
-				$AdditionalOperation = "GetDimensions"
-				
-				
-				# Start Game Media Processor function
-				$__logger.Info("Game Media Processor - Starting Function with parameters `"$MediaType, $TagName, $ToolFunctionName, $AdditionalOperation`"")
-				Invoke-RevertImages $GameDatabase $MediaType $TagName $ToolFunctionName $AdditionalOperation
-			}
-		}
-    })
-	$ButtonDelBackup.Add_Click(
-	{
-		$Deleted = 0
-		$DeleteFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU"
-		$convertChoice = $PlayniteApi.Dialogs.ShowMessage("This function will delete all backup image data.
-		`nChanges are not reversible.`n`nDo you wish to continue?", "Game Media Processor", 4)
-		if ($convertChoice -eq "Yes")
-		{
-			try
-			{
-				$filelist = Get-ChildItem -Path $DeleteFolderPath -Include *.* -File -Recurse
-			}
-			catch
-			{
-				$PlayniteApi.Dialogs.ShowMessage("There are no backed up images in your ExtensionsData path.", "Game Media Processor");
-				continue
-			}
-			foreach ($file in $filelist)
-			{
-				$Deleted++
-			}
-			try
-			{
-				Remove-Item -LiteralPath $DeleteFolderPath -Force -Recurse
-				$PlayniteApi.Dialogs.ShowMessage("Files Deleted: $Deleted", "Game Media Processor");
-			}
-			catch
-			{
-				$PlayniteApi.Dialogs.ShowMessage("No files were deleted", "Game Media Processor");
-				continue
-			}
-			
-		}
-	})
-    # Show Window
-    $__logger.Info("Game Media Processor - Opening Window.")
-    $Window.ShowDialog()
-    $__logger.Info("Game Media Processor - Window closed.")
-}
-
-function Invoke-GameMediaProcessor
-{
-    param (
-        $GameDatabase, 
-        $MediaType,
-        $TagName,
-        $ToolFunctionName,
-        $AdditionalOperation,
-        $ExtraParameters
-    )
-	
-	$script:ImagesProcessed = 0
-	$ErrorActionPreference = "Continue"
-	
-	# Try to get magick.exe path via registry
-    $Key = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
-    $RegSubKey =  $Key.OpenSubKey("Software\ImageMagick\Current")
-    if ($RegSubKey)
-    {
-        $RegInstallDir = $RegSubKey.GetValue("BinPath")
-        if ($RegInstallDir)
+        $output = & $MagickPath @Arguments 2>&1
+        if ($LASTEXITCODE -ne 0)
         {
-            $MagickExecutable = Join-Path -Path $RegInstallDir -ChildPath 'magick.exe'
-            if (Test-Path $MagickExecutable)
-            {
-                $MagickExecutablePath = $MagickExecutable
-                $__logger.Info("Game Media Processor - Found executable Path via registry in `"$MagickExecutablePath`".")
-            }
+            $errText = ($output | Out-String).Trim()
+            $__logger.Error("Game Media Processor Reforged - magick exited with code $LASTEXITCODE. Output: $errText")
+            return [PSCustomObject]@{ Success = $false; Output = $errText }
         }
+        return [PSCustomObject]@{ Success = $true; Output = (($output | Out-String).Trim()) }
     }
-
-    if ($null -eq $MagickExecutablePath)
+    catch
     {
-        # Set Magick Executable Path via user Input
-        $MagickConfigPath = Join-Path -Path $CurrentExtensionDataPath -ChildPath 'ConfigMagicPath.ini'
-        if (Test-Path $MagickConfigPath)
-        {
-            $MagickExecutablePath = [System.IO.File]::ReadAllLines($MagickConfigPath)
-        }
-        else
-        {
-            $PlayniteApi.Dialogs.ShowMessage("Select ImageMagick executable", "Game Media Processor")
-            $MagickExecutablePath = $PlayniteApi.Dialogs.SelectFile("magick|magick.exe")
-            if (!$MagickExecutablePath)
-            {
-                exit
-            }
-            [System.IO.File]::WriteAllLines($MagickConfigPath, $MagickExecutablePath)
-            $__logger.Info("Game Media Processor - Saved executable Path via user input in `"$MagickExecutablePath`".")
-            $PlayniteApi.Dialogs.ShowMessage("Magick executable path saved", "Game Media Processor")
-        }
-
-        if (!(Test-Path $MagickExecutablePath))
-        {
-            [System.IO.File]::Delete($MagickConfigPath)
-            $__logger.Info("Game Media Processor - Executable not found in user configured path `"$MagickExecutablePath`".")
-            $PlayniteApi.Dialogs.ShowMessage("Magick executable not found in `"$MagickExecutablePath`". Please run the extension again to configure it to the correct location.", "Game Media Processor")
-            exit
-        }
-    }	
-	
-    # Create "No Media" tag
-    $tagNoMediaName = "No Media: " + "$MediaType"
-    $tagNoMedia = $PlayniteApi.Database.tags.Add($tagNoMediaName)
-    $global:tagNoMediaIds = $tagNoMedia.Id
-
-    # Create Tool tag
-    if ($TagName)
-    {
-        $tagMatch = $PlayniteApi.Database.tags.Add($TagName)
-        $global:ToolTagId = $tagMatch.Id
+        $__logger.Error("Game Media Processor Reforged - magick invocation failed: $($_.Exception.Message)")
+        return [PSCustomObject]@{ Success = $false; Output = $_.Exception.Message }
     }
-    
-	foreach ($Game in $GameDatabase) {
-        # Get Image File path
-		Get-ImagePath $game $MediaType
-		
-        # Verify if Image File path was obtained
-        if ($ImageFilePath)
-        {
-			# Set Revert File Name
-			$ImageFileName = Split-Path -leaf $ImageFilePath
-			
-            # Remove "No Media" tag
-            Remove-TagFromGame $game $tagNoMediaIds
-
-            # Skip Game if media is of URL type
-            if ($ImageFilePath -match "https?:\/\/")
-            {
-                continue
-            }
-            
-            # Skip game if file path doesn't exist and delete property value
-            if ([System.IO.File]::Exists($ImageFilePath) -eq $false)
-            {
-				if ($MediaType -eq "Cover")
-                {
-                    $game.CoverImage = $null
-                    
-                }
-                elseif ($MediaType -eq "Background")
-                {
-                    $game.BackgroundImage = $null
-                }
-                elseif ($MediaType -eq "Icon")
-                {
-                    $game.Icon = $null
-                }
-                $__logger.Info("Game Media Processor - `"$($game.name)`" $MediaType doesn't exist in pointed path. Property value deleted.")
-                continue
-            }
-
-            # Determine Tag Operation
-            if ($AdditionalOperation -eq "GetDimensions")
-            {
-                $global:ImageSuccess = $false
-                Get-ImageDimensions $ImageFilePath
-
-                # Skip if couldn't get image information
-                if ($ImageSuccess -eq $false)
-                {
-                    continue
-                }
-				&$ToolFunctionName $ImageWidth $ImageHeight $ExtraParameters				
-            }
-            else
-            {
-                continue
-            }
-
-            # Process Images
-            switch ($Operation) {
-				"Resize" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Resize" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (!(Test-Path -Path $RevertFolderPath))
-					{
-						md -Path $RevertFolderPath
-					}
-					if (!($cbnobackup.IsChecked))
-					{
-						if (!(Test-Path -Path $RevertFilePath))
-						{
-							[System.IO.File]::Copy($ImageFilePath, $RevertFilePath)
-						}
-					}
-					if ($cbkeepaspect.IsChecked)
-					{
-						try
-						{
-							& "$MagickExecutablePath" mogrify -quiet -resize $global:Width'x'$global:Height "$ImageFilePath"
-						}
-						catch
-						{
-							continue
-						}
-					}
-					else
-					{
-						try
-						{
-							& "$MagickExecutablePath" mogrify -quiet -resize $global:Width'x'$global:Height`! "$ImageFilePath"
-						}
-						catch
-						{
-							continue
-						}
-					}
-					
-					$script:ImagesProcessed++
-				}
-				"Grayscale" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Grayscale" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (!(Test-Path -Path $RevertFolderPath))
-					{
-						md -Path $RevertFolderPath
-					}
-					if (!($cbnobackup.IsChecked))
-					{
-						if (!(Test-Path -Path $RevertFilePath))
-						{
-							[System.IO.File]::Copy($ImageFilePath, $RevertFilePath)
-						}
-					}
-					try
-					{
-						& "$MagickExecutablePath" mogrify -quiet -grayscale Rec709Luminance "$ImageFilePath"
-					}
-					catch
-					{
-						continue
-					}
-					$script:ImagesProcessed++
-				}
-				"Colorshift" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Colorshift" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (!(Test-Path -Path $RevertFolderPath))
-					{
-						md -Path $RevertFolderPath
-					}
-					if (!($cbnobackup.IsChecked))
-					{
-						if (!(Test-Path -Path $RevertFilePath))
-						{
-							[System.IO.File]::Copy($ImageFilePath, $RevertFilePath)
-						}
-					}
-					$ColorAngle = $ExtraParameters[0]
-					try
-					{
-						& "$MagickExecutablePath" mogrify -modulate 100,100,$ColorAngle "$ImageFilePath"
-					}
-					catch
-					{
-						continue
-					}
-					$script:ImagesProcessed++
-				}
-				"Invert" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Invert" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (!(Test-Path -Path $RevertFolderPath))
-					{
-						md -Path $RevertFolderPath
-					}
-					if (!($cbnobackup.IsChecked))
-					{
-						if (!(Test-Path -Path $RevertFilePath))
-						{
-							[System.IO.File]::Copy($ImageFilePath, $RevertFilePath)
-						}
-					}
-					try
-					{
-						& "$MagickExecutablePath" mogrify -channel RGB -negate "$ImageFilePath"
-					}
-					catch
-					{
-						continue
-					}
-					$script:ImagesProcessed++
-				}
-				"ResizeCrop" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\ResizeCrop" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (!(Test-Path -Path $RevertFolderPath))
-					{
-						md -Path $RevertFolderPath
-					}
-					if (!($cbnobackup.IsChecked))
-					{
-						if (!(Test-Path -Path $RevertFilePath))
-						{
-							[System.IO.File]::Copy($ImageFilePath, $RevertFilePath)
-						}
-					}
-					$newaspect = "$global:width`:$global:height"
-					$Gravity = $ExtraParameters[2]
-					try
-					{
-						& "$MagickExecutablePath" mogrify -gravity $Gravity -background none -extent $newaspect "$ImageFilePath"
-					}
-					catch
-					{
-						continue
-					}
-					try
-					{
-						& "$MagickExecutablePath" mogrify -quiet -resize $Width'x'$Height "$ImageFilePath"
-					}
-					catch
-					{
-						continue
-					}
-					$script:ImagesProcessed++
-				}
-				"Flip" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Flip" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (!(Test-Path -Path $RevertFolderPath))
-					{
-						md -Path $RevertFolderPath
-					}
-					if (!($cbnobackup.IsChecked))
-					{
-						if (!(Test-Path -Path $RevertFilePath))
-						{
-							[System.IO.File]::Copy($ImageFilePath, $RevertFilePath)
-						}
-					}
-					try
-					{
-						& "$MagickExecutablePath" mogrify -flop "$ImageFilePath"
-					}
-					catch
-					{
-						continue
-					}
-					$script:ImagesProcessed++
-				}
-				"Fade" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Fade" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (!(Test-Path -Path $RevertFolderPath))
-					{
-						md -Path $RevertFolderPath
-					}
-					if (!($cbnobackup.IsChecked))
-					{
-						if (!(Test-Path -Path $RevertFilePath))
-						{
-							[System.IO.File]::Copy($ImageFilePath, $RevertFilePath)
-						}
-					}
-					$FadeLevel = $ExtraParameters[0]
-					try
-					{
-						& "$MagickExecutablePath" convert -quiet "$ImageFilePath" -bordercolor black -fill white `( +clone -colorize 100 -shave $FadeLevel`x$FadeLevel -border $FadeLevel`x$FadeLevel -blur $FadeLevel`x$FadeLevel `) -alpha Off -compose copyopacity -composite "$ImageFilePath"
-					}
-					catch
-					{
-						continue
-					}
-					$script:ImagesProcessed++
-				}
-				"Trim" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Trim" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (!(Test-Path -Path $RevertFolderPath))
-					{
-						md -Path $RevertFolderPath
-					}
-					if (!($cbnobackup.IsChecked))
-					{
-						if (!(Test-Path -Path $RevertFilePath))
-						{
-							[System.IO.File]::Copy($ImageFilePath, $RevertFilePath)
-						}
-					}
-					try
-					{
-						& "$MagickExecutablePath" convert -quiet "$ImageFilePath" -trim "$ImageFilePath"
-					}
-					catch
-					{
-						continue
-					}
-					$script:ImagesProcessed++
-				}
-			}
-        }
-        else
-        {
-            # Add "No Media Tag"
-            Add-TagToGame $game $tagNoMediaIds
-        }
-    }
-    
-    # Generate results of missing media in selection
-    $GamesNoMediaSelection = $GameDatabase | Where-Object {$_.TagIds -contains $tagNoMediaIds.Guid}
-    $Results = "Finished. Games in selection: $($GameDatabase.count)`n`nSelected Media: $MediaType`nGames missing selected media in selection: $($GamesNoMediaSelection.Count)"
-
-    # Get information of games with missing media in all database and add to results
-    $GamesNoCoverAll = ($PlayniteApi.Database.Games | Where-Object {$null -eq $_.CoverImage}).count
-    $GamesNoBackgroundAll = ($PlayniteApi.Database.Games | Where-Object {$null -eq $_.BackgroundImage}).count
-    $GamesNoIconAll = ($PlayniteApi.Database.Games | Where-Object {$null -eq $_.Icon}).count
-    $Results += "`n`nMissing Media in all database`nCovers: $GamesNoCoverAll games`nBackground Images: $GamesNoBackgroundAll games`nIcons: $GamesNoIconAll games"
-
-    # Get information of tool Tag
-    if ($TagName)
-    {
-        $GamesToolTagSelection = $GameDatabase | Where-Object {$_.TagIds -contains $ToolTagId.Guid}
-        $GamesToolTagAll = $PlayniteApi.Database.Games | Where-Object {$_.TagIds -contains $ToolTagId.Guid}
-        $__logger.Info("Game Media Processor - Games with tool tag `"$TagName`" at finish: Selection $($GamesToolTagSelection.Count), All $($GamesToolTagAll.Count)")
-
-        # Add information to results
-        $Results += "`n`n$TagName`n`nImages Processed: $script:ImagesProcessed"
-		
-        
-        # Remove tool tag from database if 0 games have it
-        if (($GamesToolTagAll.count -eq 0) -and ($GamesToolTagSelection.count -eq 0))
-        {
-            $PlayniteApi.Database.Tags.Remove($ToolTagId)
-            $__logger.Info("Game Media Processor - Removed tool tag `"$TagName`" from database")
-        }
-    }
-
-	# Show Results
-    $__logger.Info("Game Media Processor - $($Results -replace "`n", ', ')")
-    $PlayniteApi.Dialogs.ShowMessage("$Results", "Game Media Processor");
-}
-
-function Invoke-RevertImages
-{
-    param (
-        $GameDatabase, 
-        $MediaType,
-        $TagName,
-        $ToolFunctionName,
-        $AdditionalOperation,
-        $ExtraParameters
-    )
-	
-	# Set Counters
-	$script:ImagesProcessed = 0
-	
-    # Create "No Media" tag
-    $tagNoMediaName = "No Media: " + "$MediaType"
-    $tagNoMedia = $PlayniteApi.Database.tags.Add($tagNoMediaName)
-    $global:tagNoMediaIds = $tagNoMedia.Id
-
-    # Create Tool tag
-    if ($TagName)
-    {
-        $tagMatch = $PlayniteApi.Database.tags.Add($TagName)
-        $global:ToolTagId = $tagMatch.Id
-    }
-    
-    foreach ($Game in $GameDatabase) {
-        # Get Image File path
-        Get-ImagePath $game $MediaType
-		
-        # Verify if Image File path was obtained
-        if ($ImageFilePath)
-        {
-			# Set Image Filename
-			$ImageFileName = Split-Path -leaf $ImageFilePath
-			
-            # Remove "No Media" tag
-            Remove-TagFromGame $game $tagNoMediaIds
-
-            # Skip Game if media is of URL type
-            if ($ImageFilePath -match "https?:\/\/")
-            {
-                continue
-            }
-            
-            # Skip game if file path doesn't exist and delete property value
-            if ([System.IO.File]::Exists($ImageFilePath) -eq $false)
-            {
-                if ($MediaType -eq "Cover")
-                {
-                    $game.CoverImage = $null
-                    
-                }
-                elseif ($MediaType -eq "Background")
-                {
-                    $game.BackgroundImage = $null
-                }
-                elseif ($MediaType -eq "Icon")
-                {
-                    $game.Icon = $null
-                }
-                $__logger.Info("Game Media Processor - `"$($game.name)`" $MediaType doesn't exist in pointed path. Property value deleted.")
-                continue
-            }
-			
-			# Determine Tag Operation
-            if ($AdditionalOperation -eq "GetDimensions")
-            {
-                $global:ImageSuccess = $false
-                Get-ImageDimensions $ImageFilePath
-				
-                # Skip if couldn't get image information
-                if ($ImageSuccess -eq $false)
-                {
-                    continue
-                }
-                &$ToolFunctionName $ImageWidth $ImageHeight $ExtraParameters
-            }
-            else
-            {
-                continue
-            }
-
-            # Process Images
-			switch ($Operation) {
-				"Resize" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Resize" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (Test-Path -Path $RevertFilePath)
-					{
-						[System.IO.File]::Delete($ImageFilePath)
-						[System.IO.File]::Move($RevertFilePath, $ImageFilePath)
-						$script:ImagesProcessed++
-					}
-				}
-				"Grayscale" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Grayscale" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (Test-Path -Path $RevertFilePath)
-					{
-						[System.IO.File]::Delete($ImageFilePath)
-						[System.IO.File]::Move($RevertFilePath, $ImageFilePath)
-						$script:ImagesProcessed++
-					}
-				}
-				"Colorshift" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Colorshift" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (Test-Path -Path $RevertFilePath)
-					{
-						[System.IO.File]::Delete($ImageFilePath)
-						[System.IO.File]::Move($RevertFilePath, $ImageFilePath)
-						$script:ImagesProcessed++
-					}
-				}
-				"Invert" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Invert" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (Test-Path -Path $RevertFilePath)
-					{
-						[System.IO.File]::Delete($ImageFilePath)
-						[System.IO.File]::Move($RevertFilePath, $ImageFilePath)
-						$script:ImagesProcessed++
-					}
-				}
-				"ResizeCrop" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\ResizeCrop" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (Test-Path -Path $RevertFilePath)
-					{
-						[System.IO.File]::Delete($ImageFilePath)
-						[System.IO.File]::Move($RevertFilePath, $ImageFilePath)
-						$script:ImagesProcessed++
-					}
-				}
-				"Flip" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Flip" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (Test-Path -Path $RevertFilePath)
-					{
-						[System.IO.File]::Delete($ImageFilePath)
-						[System.IO.File]::Move($RevertFilePath, $ImageFilePath)
-						$script:ImagesProcessed++
-					}
-				}
-				"Fade" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Fade" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (Test-Path -Path $RevertFilePath)
-					{
-						[System.IO.File]::Delete($ImageFilePath)
-						[System.IO.File]::Move($RevertFilePath, $ImageFilePath)
-						$script:ImagesProcessed++
-					}
-				}
-				"Trim" {
-					$RevertFolderPath = Join-Path $CurrentExtensionDataPath -ChildPath "ImagesBU\Trim" | Join-Path -ChildPath $($game.Id)
-					$RevertFilePath = Join-Path $RevertFolderPath -ChildPath $ImageFileName
-					if (Test-Path -Path $RevertFilePath)
-					{
-						[System.IO.File]::Delete($ImageFilePath)
-						[System.IO.File]::Move($RevertFilePath, $ImageFilePath)
-						$script:ImagesProcessed++
-					}
-				}
-			}
-        }
-        else
-        {
-            # Add "No Media Tag"
-            Add-TagToGame $game $tagNoMediaIds
-        }
-    }
-	
-    # Get information of tool Tag
-    if ($TagName)
-    {
-        $GamesToolTagSelection = $GameDatabase | Where-Object {$_.TagIds -contains $ToolTagId.Guid}
-        $GamesToolTagAll = $PlayniteApi.Database.Games | Where-Object {$_.TagIds -contains $ToolTagId.Guid}
-        $__logger.Info("Game Media Processor - Games with tool tag `"$TagName`" at finish: Selection $($GamesToolTagSelection.Count), All $($GamesToolTagAll.Count)")
-
-        # Add information to results
-        $Results += "$TagName`n`nImages Selected: $($GameDatabase.count)`n`nImages Processed: $script:ImagesProcessed"
-		
-        # Remove tool tag from database if 0 games have it
-        if (($GamesToolTagAll.count -eq 0) -and ($GamesToolTagSelection.count -eq 0))
-        {
-            $PlayniteApi.Database.Tags.Remove($ToolTagId)
-            $__logger.Info("Game Media Processor - Removed tool tag `"$TagName`" from database")
-        }
-    }
-	
-    # Show Results
-    $__logger.Info("Game Media Processor - $($Results -replace "`n", ', ')")
-	$PlayniteApi.Dialogs.ShowMessage("$Results", "Game Media Processor");
 }
 
 function Get-ImageDimensions
 {
-    param (
-        $ImageFilePath
+    param(
+        [string]$MagickPath,
+        [string]$ImageFilePath
     )
 
-    # Get image width and height
-    try {
-        Add-type -AssemblyName System.Drawing
-        $Image = New-Object System.Drawing.Bitmap $ImageFilePath
-        $global:ImageHeight = [int]$image.Height
-        $global:ImageWidth = [int]$image.Width
-        $Image.Dispose()
-        $global:ImageSuccess = $true
-    } catch {
-        $global:ImageSuccess = $false
-        $ErrorMessage = $_.Exception.Message
-        $__logger.Error("Game Media Processor - $($game.name): Error `"$ErrorMessage`" when processing image `"$ImageFilePath`"")
+    # Use ImageMagick header-only ping so WebP, AVIF, ICO, PNG, JPG all work with zero GDI+ file locks
+    $res = Invoke-Magick -MagickPath $MagickPath -Arguments @("identify", "-ping", "-format", "%w %h", $ImageFilePath)
+    if ($res.Success -and $res.Output -match "^(\d+)\s+(\d+)")
+    {
+        return [PSCustomObject]@{
+            Success = $true
+            Width   = [int]$Matches[1]
+            Height  = [int]$Matches[2]
+        }
     }
+
+    return [PSCustomObject]@{ Success = $false; Width = 0; Height = 0 }
 }
 
-function Get-ImagePath
+function Get-GameMediaFilePath
 {
-    param (
-        [object]$game, 
+    param(
+        [object]$Game,
         [string]$MediaType
     )
 
-    # Verify selected media type, if game has it and get full file path
-    if ( ($MediaType -eq "Cover") -and ($game.CoverImage) )
+    switch ($MediaType)
     {
-        $global:ImageFilePath = $PlayniteApi.Database.GetFullFilePath($game.CoverImage)
+        "Cover" {
+            if ($Game.CoverImage) { return $PlayniteApi.Database.GetFullFilePath($Game.CoverImage) }
+        }
+        "Background" {
+            if ($Game.BackgroundImage) { return $PlayniteApi.Database.GetFullFilePath($Game.BackgroundImage) }
+        }
+        "Icon" {
+            if ($Game.Icon) { return $PlayniteApi.Database.GetFullFilePath($Game.Icon) }
+        }
+        "Logo" {
+            $logoPath = [System.IO.Path]::Combine($PlayniteApi.Paths.ConfigurationPath, "ExtraMetadata", "games", $Game.Id.ToString(), "Logo.png")
+            if ([System.IO.File]::Exists($logoPath)) { return $logoPath }
+        }
     }
-    elseif ( ($MediaType -eq "Background") -and ($game.BackgroundImage) )
-    {
-        $global:ImageFilePath = $PlayniteApi.Database.GetFullFilePath($game.BackgroundImage)
-    }
-    elseif ( ($MediaType -eq "Icon") -and ($game.Icon) )
-    {
-        $global:ImageFilePath = $PlayniteApi.Database.GetFullFilePath($game.Icon)
-    }
-	elseif ($MediaType -eq "Logo")
-	{
-		$global:ImageFilePath = [System.IO.Path]::Combine($PlayniteApi.Paths.ConfigurationPath, "ExtraMetadata", "games", $game.Id, "Logo.png")
-	}
-    else
-    {
-        $global:ImageFilePath = $null
-    }
+    return $null
 }
 
 function Add-TagToGame
 {
-    param (
-        $game,
-        $tagIds
+    param(
+        [object]$Game,
+        [Guid]$TagId
     )
 
-    # Check if game already doesn't have tag
-    if ($game.tagIds -notcontains $tagIds)
+    if ($null -eq $Game.TagIds)
     {
-        # Add tag Id to game
-        if ($game.tagIds)
-        {
-            $game.tagIds += $tagIds
-        }
-        else
-        {
-            # Fix in case game has null tagIds
-            $game.tagIds = $tagIds
-        }
-        
-        # Update game in database and increase no media count
-        $PlayniteApi.Database.Games.Update($game)
+        $Game.TagIds = New-Object 'System.Collections.Generic.List[Guid]'
+    }
+
+    if (-not $Game.TagIds.Contains($TagId))
+    {
+        $Game.TagIds.Add($TagId)
+        $PlayniteApi.Database.Games.Update($Game)
     }
 }
 
 function Remove-TagFromGame
 {
-    param (
-        $game,
-        $tagIds
+    param(
+        [object]$Game,
+        [Guid]$TagId
     )
 
-    # Check if game already has tag and remove it
-    if ($game.tagIds -contains $tagIds)
+    if ($null -ne $Game.TagIds -and $Game.TagIds.Contains($TagId))
     {
-        $game.tagIds.Remove($tagIds)
-        $PlayniteApi.Database.Games.Update($game)
+        $Game.TagIds.Remove($TagId) | Out-Null
+        $PlayniteApi.Database.Games.Update($Game)
     }
 }
 
-function ToolResize
+function Backup-MediaFile
 {
-    param (
-        $ImageWidth,
-        $ImageHeight,
-        $ExtraParameters
+    param(
+        [string]$Operation,
+        [Guid]$GameId,
+        [string]$FullImagePath,
+        [bool]$SkipBackup
     )
-    
-    # Get extra parameters
-    $global:Width = [int]$ExtraParameters[0]
-    $global:Height = [int]$ExtraParameters[1]
 
-    if (!($cbresizeshrink.IsChecked))
-	{
-		$global:Operation = "Resize"
-	}
-	elseif ( ($Width -lt $ImageWidth) -Or ($Height -lt $ImageHeight) )
+    if ($SkipBackup) { return $true }
+
+    try
     {
-	    $global:Operation = "Resize"
+        $fileName = [System.IO.Path]::GetFileName($FullImagePath)
+        $backupDir = [System.IO.Path]::Combine($CurrentExtensionDataPath, "ImagesBU", $Operation, $GameId.ToString())
+        [System.IO.Directory]::CreateDirectory($backupDir) | Out-Null
+        $backupFile = [System.IO.Path]::Combine($backupDir, $fileName)
+
+        if (-not [System.IO.File]::Exists($backupFile))
+        {
+            [System.IO.File]::Copy($FullImagePath, $backupFile, $false)
+        }
+        return $true
     }
-    else
+    catch
     {
-        continue
+        $__logger.Error("Game Media Processor Reforged - Failed to backup '$FullImagePath': $($_.Exception.Message)")
+        return $false
     }
 }
 
-function ToolResizeCrop
+function Invoke-GameMediaProcessor
 {
-    param (
-        $ImageWidth,
-        $ImageHeight,
-        $ExtraParameters
+    param(
+        [object[]]$Games,
+        [string]$MediaType,
+        [string]$Operation,
+        [string]$TagName,
+        [hashtable]$Options
     )
-    
-    # Get extra parameters
-	
-    $global:Width = [int]$ExtraParameters[0]
-    $global:Height = [int]$ExtraParameters[1]
-	if (!($cbcropshrink.IsChecked))
-	{
-		$global:Operation = "ResizeCrop"
-	}
-	elseif ( ($Width -le $ImageWidth) -And ($Height -le $ImageHeight) )
+
+    if (-not $Games -or $Games.Count -eq 0)
     {
-	    $global:Operation = "ResizeCrop"
+        $PlayniteApi.Dialogs.ShowMessage("No games selected to process.", "Game Media Processor Reforged")
+        return
     }
-    else
+
+    $magickPath = Resolve-MagickExecutable
+    if (-not $magickPath) { return }
+
+    $processedCount = 0
+    $skippedCount = 0
+    $failedCount = 0
+    $missingMediaCount = 0
+    $cancelled = $false
+
+    $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged — $Operation ($MediaType)", $true)
+    $progressOptions.IsIndeterminate = $false
+
+    $PlayniteApi.Dialogs.ActivateGlobalProgress({
+        param($progress)
+
+        $progress.ProgressMaxValue = $Games.Count
+        $progress.CurrentProgressValue = 0
+
+        $tagNoMediaName = "No Media: $MediaType"
+        $tagNoMedia = $PlayniteApi.Database.Tags.Add($tagNoMediaName)
+        $tagNoMediaId = $tagNoMedia.Id
+
+        $toolTagId = [Guid]::Empty
+        if ($TagName)
+        {
+            $tagMatch = $PlayniteApi.Database.Tags.Add($TagName)
+            $toolTagId = $tagMatch.Id
+        }
+
+        $buffered = $PlayniteApi.Database.BufferedUpdate()
+        try
+        {
+            foreach ($game in $Games)
+            {
+                if ($progress.CancelToken.IsCancellationRequested)
+                {
+                    $cancelled = $true
+                    break
+                }
+
+                $progress.CurrentProgressValue++
+                $progress.Text = "$Operation ($MediaType) — $($progress.CurrentProgressValue)/$($Games.Count): $($game.Name)"
+
+                $rawPath = Get-GameMediaFilePath -Game $game -MediaType $MediaType
+                if (-not $rawPath)
+                {
+                    $missingMediaCount++
+                    Add-TagToGame -Game $game -TagId $tagNoMediaId
+                    continue
+                }
+
+                Remove-TagFromGame -Game $game -TagId $tagNoMediaId
+
+                # Skip remote URLs
+                if ($rawPath -match "^https?://")
+                {
+                    $skippedCount++
+                    continue
+                }
+
+                $fullPath = [System.IO.Path]::GetFullPath($rawPath)
+                if (-not [System.IO.File]::Exists($fullPath))
+                {
+                    if ($MediaType -eq "Cover") { $game.CoverImage = $null; $PlayniteApi.Database.Games.Update($game) }
+                    elseif ($MediaType -eq "Background") { $game.BackgroundImage = $null; $PlayniteApi.Database.Games.Update($game) }
+                    elseif ($MediaType -eq "Icon") { $game.Icon = $null; $PlayniteApi.Database.Games.Update($game) }
+                    $missingMediaCount++
+                    $__logger.Info("Game Media Processor Reforged - '$($game.Name)' $MediaType file missing on disk; cleared database reference.")
+                    continue
+                }
+
+                # Pre-checks that require reading image dimensions or transparency
+                $shouldProcess = $true
+                if ($Operation -eq "Resize" -and $Options.OnlyShrink)
+                {
+                    $dim = Get-ImageDimensions -MagickPath $magickPath -ImageFilePath $fullPath
+                    if (-not $dim.Success) { $failedCount++; continue }
+                    if ($dim.Width -le $Options.Width -and $dim.Height -le $Options.Height)
+                    {
+                        $shouldProcess = $false
+                    }
+                }
+                elseif ($Operation -eq "ResizeCrop" -and $Options.OnlyShrink)
+                {
+                    $dim = Get-ImageDimensions -MagickPath $magickPath -ImageFilePath $fullPath
+                    if (-not $dim.Success) { $failedCount++; continue }
+                    if ($dim.Width -lt $Options.Width -or $dim.Height -lt $Options.Height)
+                    {
+                        $shouldProcess = $false
+                    }
+                }
+                elseif ($Operation -eq "Trim" -and $Options.OnlyTransparent)
+                {
+                    $probe = Invoke-Magick -MagickPath $magickPath -Arguments @($fullPath, "-format", "%[hex:u.p{0,0}]", "info:")
+                    if (-not $probe.Success) { $failedCount++; continue }
+                    $hex = $probe.Output.Trim()
+                    if (-not ($hex.Length -eq 8 -and $hex.EndsWith("00", [System.StringComparison]::OrdinalIgnoreCase)))
+                    {
+                        $shouldProcess = $false
+                    }
+                }
+
+                if (-not $shouldProcess)
+                {
+                    $skippedCount++
+                    continue
+                }
+
+                if (-not (Backup-MediaFile -Operation $Operation -GameId $game.Id -FullImagePath $fullPath -SkipBackup ([bool]$Options.SkipBackup)))
+                {
+                    $failedCount++
+                    continue
+                }
+
+                $magickArgs = $null
+                switch ($Operation)
+                {
+                    "Resize" {
+                        $geom = if ($Options.KeepAspect) { "$($Options.Width)x$($Options.Height)" } else { "$($Options.Width)x$($Options.Height)!" }
+                        $magickArgs = @("mogrify", "-quiet", "-resize", $geom, $fullPath)
+                    }
+                    "ResizeCrop" {
+                        # Single-pass proportional fill + gravity crop with transparency preserved
+                        $w = $Options.Width
+                        $h = $Options.Height
+                        $magickArgs = @("mogrify", "-quiet", "-resize", "${w}x${h}^", "-gravity", $Options.Gravity, "-background", "none", "-extent", "${w}x${h}", $fullPath)
+                    }
+                    "Trim" {
+                        $magickArgs = @($fullPath, "-quiet", "-trim", "+repage", $fullPath)
+                    }
+                    "Flip" {
+                        $magickArgs = @("mogrify", "-quiet", "-flop", $fullPath)
+                    }
+                    "Fade" {
+                        $f = $Options.FadeLevel
+                        $magickArgs = @(
+                            $fullPath, "-quiet",
+                            "-bordercolor", "black", "-fill", "white",
+                            "(", "+clone", "-colorize", "100", "-shave", "${f}x${f}", "-border", "${f}x${f}", "-blur", "${f}x${f}", ")",
+                            "-alpha", "Off", "-compose", "copyopacity", "-composite",
+                            $fullPath
+                        )
+                    }
+                    "Grayscale" {
+                        $magickArgs = @("mogrify", "-quiet", "-grayscale", "Rec709Luminance", $fullPath)
+                    }
+                    "Colorshift" {
+                        $angleStr = $Options.ColorAngle.ToString("0.##", [System.Globalization.CultureInfo]::InvariantCulture)
+                        $magickArgs = @("mogrify", "-quiet", "-modulate", "100,100,$angleStr", $fullPath)
+                    }
+                    "Invert" {
+                        $magickArgs = @("mogrify", "-quiet", "-channel", "RGB", "-negate", $fullPath)
+                    }
+                }
+
+                $result = Invoke-Magick -MagickPath $magickPath -Arguments $magickArgs
+                if ($result.Success)
+                {
+                    $processedCount++
+                    if ($toolTagId -ne [Guid]::Empty)
+                    {
+                        Add-TagToGame -Game $game -TagId $toolTagId
+                    }
+                }
+                else
+                {
+                    $failedCount++
+                }
+            }
+
+            # Remove tool tag if unused across the entire database
+            if ($toolTagId -ne [Guid]::Empty)
+            {
+                $anyWithTag = $false
+                foreach ($g in $PlayniteApi.Database.Games)
+                {
+                    if ($null -ne $g.TagIds -and $g.TagIds.Contains($toolTagId))
+                    {
+                        $anyWithTag = $true
+                        break
+                    }
+                }
+                if (-not $anyWithTag)
+                {
+                    $PlayniteApi.Database.Tags.Remove($toolTagId) | Out-Null
+                }
+            }
+        }
+        finally
+        {
+            $buffered.Dispose()
+        }
+    }, $progressOptions) | Out-Null
+
+    $statusHeader = if ($cancelled) { "Cancelled by user." } else { "Finished." }
+    $summary = "$statusHeader`n`nOperation: $Operation ($MediaType)`nGames in selection: $($Games.Count)`nImages processed: $processedCount`nSkipped: $skippedCount`nMissing media: $missingMediaCount`nFailed: $failedCount"
+    $__logger.Info("Game Media Processor Reforged - $($summary -replace "`n", ' | ')")
+    $PlayniteApi.Dialogs.ShowMessage($summary, "Game Media Processor Reforged")
+}
+
+function Invoke-RevertImages
+{
+    param(
+        [object[]]$Games,
+        [string]$MediaType,
+        [string]$Operation
+    )
+
+    if (-not $Games -or $Games.Count -eq 0)
     {
-        $__logger.Info("Game Media Processor - Width and Height must both be larger than current image.  $game.name`"")
+        $PlayniteApi.Dialogs.ShowMessage("No games selected to revert.", "Game Media Processor Reforged")
+        return
     }
+
+    $revertedCount = 0
+    $notFoundCount = 0
+    $failedCount = 0
+    $cancelled = $false
+
+    $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged — Reverting $Operation ($MediaType)", $true)
+    $progressOptions.IsIndeterminate = $false
+
+    $PlayniteApi.Dialogs.ActivateGlobalProgress({
+        param($progress)
+
+        $progress.ProgressMaxValue = $Games.Count
+        $progress.CurrentProgressValue = 0
+
+        foreach ($game in $Games)
+        {
+            if ($progress.CancelToken.IsCancellationRequested)
+            {
+                $cancelled = $true
+                break
+            }
+
+            $progress.CurrentProgressValue++
+            $progress.Text = "Reverting $Operation ($MediaType) — $($progress.CurrentProgressValue)/$($Games.Count): $($game.Name)"
+
+            $rawPath = Get-GameMediaFilePath -Game $game -MediaType $MediaType
+            if (-not $rawPath -or $rawPath -match "^https?://")
+            {
+                $notFoundCount++
+                continue
+            }
+
+            $fullPath = [System.IO.Path]::GetFullPath($rawPath)
+            $fileName = [System.IO.Path]::GetFileName($fullPath)
+            $backupFile = [System.IO.Path]::Combine($CurrentExtensionDataPath, "ImagesBU", $Operation, $game.Id.ToString(), $fileName)
+
+            if (-not [System.IO.File]::Exists($backupFile))
+            {
+                $notFoundCount++
+                continue
+            }
+
+            try
+            {
+                # Atomic-safe restore: overwrite live file first, only delete backup after copy succeeds
+                [System.IO.File]::Copy($backupFile, $fullPath, $true)
+                try { [System.IO.File]::Delete($backupFile) } catch { }
+                $revertedCount++
+            }
+            catch
+            {
+                $failedCount++
+                $__logger.Error("Game Media Processor Reforged - Failed to revert '$fullPath': $($_.Exception.Message)")
+            }
+        }
+    }, $progressOptions) | Out-Null
+
+    $statusHeader = if ($cancelled) { "Revert cancelled by user." } else { "Revert finished." }
+    $summary = "$statusHeader`n`nOperation: $Operation ($MediaType)`nGames in selection: $($Games.Count)`nImages reverted: $revertedCount`nNo backup found: $notFoundCount`nFailed: $failedCount"
+    $__logger.Info("Game Media Processor Reforged - $($summary -replace "`n", ' | ')")
+    $PlayniteApi.Dialogs.ShowMessage($summary, "Game Media Processor Reforged")
 }
 
-function ToolGrayscale
+function OpenMenu
 {
-	$Global:Operation = "Grayscale"
-}
+    param($scriptMainMenuItemActionArgs)
 
-function ToolGrayscaleRevert
-{
-	$Global:Operation = "Grayscale"
-}
+    Add-Type -AssemblyName PresentationCore
+    Add-Type -AssemblyName PresentationFramework
 
-function ToolResizeRevert
-{
-	$Global:Operation = "Resize"
-}
+    [xml]$Xaml = @"
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Margin="20">
+    <Grid.Resources>
+        <Style TargetType="TextBlock" BasedOn="{StaticResource BaseTextBlockStyle}" />
+    </Grid.Resources>
+    <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
 
-function ToolResizeCropRevert
-{
-	$Global:Operation = "ResizeCrop"
-}
+    <!-- Scope & Media Selection -->
+    <Border Grid.Row="0" BorderBrush="{DynamicResource NormalBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,14">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="150"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
 
-function ToolColorShift
-{
-	$Global:Operation = "Colorshift"
-}
+            <TextBlock Grid.Row="0" Grid.Column="0" Text="Game Selection" VerticalAlignment="Center" Margin="0,0,10,8"/>
+            <ComboBox Grid.Row="0" Grid.Column="1" Name="CbGameSelection" SelectedIndex="1" Height="28" Margin="0,0,14,8">
+                <ComboBoxItem Content="All games in database"/>
+                <ComboBoxItem Content="Selected Games"/>
+            </ComboBox>
+            <CheckBox Grid.Row="0" Grid.Column="2" Name="CbNoBackup" IsChecked="False" Content="Skip Backup" VerticalAlignment="Center" Margin="0,0,0,8"
+                      ToolTip="Do not save backup copies before modifying images (not recommended)."/>
 
-function ToolColorShiftRevert
-{
-	$Global:Operation = "Colorshift"
-}
+            <TextBlock Grid.Row="1" Grid.Column="0" Text="Media Type" VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <ComboBox Grid.Row="1" Grid.Column="1" Name="CbMediaType" SelectedIndex="0" Height="28" Margin="0,0,14,0">
+                <ComboBoxItem Content="Cover Image"/>
+                <ComboBoxItem Content="Background Image"/>
+                <ComboBoxItem Content="Icon"/>
+                <ComboBoxItem Content="Logo (ExtraMetadata)"/>
+            </ComboBox>
+            <TextBlock Grid.Row="1" Grid.Column="2" Name="TextBackupInfo" VerticalAlignment="Center" Opacity="0.75" FontSize="12" Text="Backups: 0"/>
+        </Grid>
+    </Border>
 
-function ToolInvert
-{
-	$Global:Operation = "Invert"
-}
+    <!-- Tool Tabs -->
+    <TabControl Grid.Row="1" Name="ControlTools" Margin="0,0,0,14">
+        <TabItem Header="Resize">
+            <StackPanel Margin="14">
+                <TextBlock Text="Resize images to a target width and height (in pixels). Supports PNG, JPG, ICO, WebP, and AVIF." TextWrapping="Wrap" Margin="0,0,0,14"/>
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,12">
+                    <TextBlock Text="Width:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox Name="BoxResizeWidth" Width="75" Height="26" Margin="0,0,18,0" Text="600"/>
+                    <TextBlock Text="Height:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox Name="BoxResizeHeight" Width="75" Height="26" Text="900"/>
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal">
+                    <CheckBox Name="CbKeepAspect" IsChecked="True" Content="Keep Aspect Ratio" Margin="0,0,20,0"/>
+                    <CheckBox Name="CbResizeShrink" IsChecked="True" Content="Only Shrink (never upscale)"/>
+                </StackPanel>
+            </StackPanel>
+        </TabItem>
 
-function ToolInvertRevert
-{
-	$Global:Operation = "Invert"
-}
+        <TabItem Header="Resize &amp; Crop">
+            <StackPanel Margin="14">
+                <TextBlock Text="Proportionally resize and crop images to exact pixel dimensions in a single pass, preserving transparency." TextWrapping="Wrap" Margin="0,0,0,14"/>
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,12">
+                    <TextBlock Text="Width:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox Name="BoxCropWidth" Width="70" Height="26" Margin="0,0,14,0" Text="600"/>
+                    <TextBlock Text="Height:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBox Name="BoxCropHeight" Width="70" Height="26" Margin="0,0,14,0" Text="900"/>
+                    <TextBlock Text="Gravity:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox Name="CbCropGravity" Width="115" Height="26" SelectedIndex="0">
+                        <ComboBoxItem Content="Center"/>
+                        <ComboBoxItem Content="North"/>
+                        <ComboBoxItem Content="South"/>
+                        <ComboBoxItem Content="East"/>
+                        <ComboBoxItem Content="West"/>
+                        <ComboBoxItem Content="NorthWest"/>
+                        <ComboBoxItem Content="NorthEast"/>
+                        <ComboBoxItem Content="SouthWest"/>
+                        <ComboBoxItem Content="SouthEast"/>
+                    </ComboBox>
+                </WrapPanel>
+                <CheckBox Name="CbCropShrink" IsChecked="True" Content="Only Shrink (skip images smaller than target)"/>
+            </StackPanel>
+        </TabItem>
 
-function ToolFlip
-{
-	$Global:Operation = "Flip"
-}
+        <TabItem Header="Trim">
+            <StackPanel Margin="14">
+                <TextBlock Text="Trim solid or transparent borders from all edges of each image and reset the virtual canvas (+repage)." TextWrapping="Wrap" Margin="0,0,0,14"/>
+                <CheckBox Name="CbTrimTrans" IsChecked="True" Content="Only Trim Transparent Borders"/>
+            </StackPanel>
+        </TabItem>
 
-function ToolFlipRevert
-{
-	$Global:Operation = "Flip"
-}
+        <TabItem Header="Flip">
+            <StackPanel Margin="14">
+                <TextBlock Text="Mirror selected images horizontally along the vertical axis. Original images are backed up so you can revert later." TextWrapping="Wrap"/>
+            </StackPanel>
+        </TabItem>
 
-function ToolFade
-{
-	$Global:Operation = "Fade"
-}
+        <TabItem Header="Fade">
+            <StackPanel Margin="14">
+                <TextBlock Text="Softly fade image edges to transparent. Enter a whole-number fade radius in pixels (greater than 0)." TextWrapping="Wrap" Margin="0,0,0,14"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Fade Radius (px):" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBox Name="BoxFadeEdges" Width="75" Height="26" Text="20"/>
+                </StackPanel>
+            </StackPanel>
+        </TabItem>
 
-function ToolFadeRevert
-{
-	$Global:Operation = "Fade"
-}
+        <TabItem Header="Grayscale">
+            <StackPanel Margin="14">
+                <TextBlock Text="Convert selected images to Rec709 luminance grayscale. Original color images are backed up so you can revert later." TextWrapping="Wrap"/>
+            </StackPanel>
+        </TabItem>
 
-function ToolTrim
-{
-	try
-	{
-		$cmdOutput = & "$MagickExecutablePath" "$ImageFilePath" -format "%[hex:u.p{0,0}]\n" info:
-	}
-	catch
-	{
-		continue
-	}
-	$lasttwo = $cmdOutput.Substring($cmdOutput.Length - 2)
-	$length = $cmdOutput.Length
-	if ($cbtrimtrans.IsChecked)
-	{
-		
-		if ($cmdOutput.Length -eq 8 -and $lasttwo -eq "00")
-		{
-			$global:Operation = "Trim"
-		}
-		else
-		{
-			continue
-		}
-	}
-	else
-	{
-		$global:Operation = "Trim"
-	}
-}
+        <TabItem Header="Colorshift">
+            <StackPanel Margin="14">
+                <TextBlock Text="Rotate image hue by an angle between 0 and 360 degrees. Original images are backed up so you can revert later." TextWrapping="Wrap" Margin="0,0,0,14"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="Hue Shift (0–360°):" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBox Name="BoxColorShift" Width="75" Height="26" Text="90"/>
+                </StackPanel>
+            </StackPanel>
+        </TabItem>
 
-function ToolTrimRevert
-{
-	$global:Operation = "Trim"
+        <TabItem Header="Invert">
+            <StackPanel Margin="14">
+                <TextBlock Text="Invert the RGB color channels of selected images while preserving alpha transparency. Original images are backed up so you can revert later." TextWrapping="Wrap"/>
+            </StackPanel>
+        </TabItem>
+    </TabControl>
+
+    <!-- Action Bar -->
+    <DockPanel Grid.Row="2" LastChildFill="False">
+        <Button Name="ButtonDelBackup" Content="Delete Backups" Padding="14,7" DockPanel.Dock="Left"/>
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+            <Button Name="ButtonRevertImages" Content="Revert Images" Padding="14,7" Margin="0,0,10,0"/>
+            <Button Name="ButtonProcessImages" Content="Process Images" Padding="16,7" IsDefault="True"/>
+        </StackPanel>
+    </DockPanel>
+</Grid>
+"@
+
+    $xmlReader = [System.Xml.XmlNodeReader]::New($Xaml)
+    $xmlForm = [Windows.Markup.XamlReader]::Load($xmlReader)
+
+    $cbGameSelection = $xmlForm.FindName("CbGameSelection")
+    $cbMediaType = $xmlForm.FindName("CbMediaType")
+    $cbNoBackup = $xmlForm.FindName("CbNoBackup")
+    $textBackupInfo = $xmlForm.FindName("TextBackupInfo")
+    $controlTools = $xmlForm.FindName("ControlTools")
+    $boxResizeWidth = $xmlForm.FindName("BoxResizeWidth")
+    $boxResizeHeight = $xmlForm.FindName("BoxResizeHeight")
+    $cbKeepAspect = $xmlForm.FindName("CbKeepAspect")
+    $cbResizeShrink = $xmlForm.FindName("CbResizeShrink")
+    $boxCropWidth = $xmlForm.FindName("BoxCropWidth")
+    $boxCropHeight = $xmlForm.FindName("BoxCropHeight")
+    $cbCropGravity = $xmlForm.FindName("CbCropGravity")
+    $cbCropShrink = $xmlForm.FindName("CbCropShrink")
+    $cbTrimTrans = $xmlForm.FindName("CbTrimTrans")
+    $boxFadeEdges = $xmlForm.FindName("BoxFadeEdges")
+    $boxColorShift = $xmlForm.FindName("BoxColorShift")
+    $buttonProcessImages = $xmlForm.FindName("ButtonProcessImages")
+    $buttonRevertImages = $xmlForm.FindName("ButtonRevertImages")
+    $buttonDelBackup = $xmlForm.FindName("ButtonDelBackup")
+
+    $updateBackupLabel = {
+        $stats = Get-BackupStats
+        $textBackupInfo.Text = if ($stats.Count -gt 0) { "Backups: $($stats.Count) ($($stats.SizeMB) MB)" } else { "Backups: 0" }
+    }
+    & $updateBackupLabel
+
+    $getSelectedGames = {
+        if ($cbGameSelection.SelectedIndex -eq 0) { return @($PlayniteApi.Database.Games) }
+        return @($PlayniteApi.MainView.SelectedGames)
+    }
+
+    $getMediaType = {
+        switch ($cbMediaType.SelectedIndex)
+        {
+            0 { "Cover" }
+            1 { "Background" }
+            2 { "Icon" }
+            3 { "Logo" }
+            default { "Cover" }
+        }
+    }
+
+    $toolNames = @("Resize", "ResizeCrop", "Trim", "Flip", "Fade", "Grayscale", "Colorshift", "Invert")
+
+    $buttonProcessImages.Add_Click({
+        $games = & $getSelectedGames
+        $mediaType = & $getMediaType
+        $toolIdx = $controlTools.SelectedIndex
+        $operation = $toolNames[$toolIdx]
+        $skipBackup = [bool]$cbNoBackup.IsChecked
+        $options = @{ SkipBackup = $skipBackup }
+        $tagName = ""
+
+        switch ($operation)
+        {
+            "Resize" {
+                $wText = $boxResizeWidth.Text.Trim()
+                $hText = $boxResizeHeight.Text.Trim()
+                if (-not ($wText -match "^\d+$" -and $hText -match "^\d+$" -and [int]$wText -gt 0 -and [int]$hText -gt 0))
+                {
+                    $PlayniteApi.Dialogs.ShowMessage("Please enter positive whole numbers for Width and Height.", "Game Media Processor Reforged")
+                    return
+                }
+                $options.Width = [int]$wText
+                $options.Height = [int]$hText
+                $options.KeepAspect = [bool]$cbKeepAspect.IsChecked
+                $options.OnlyShrink = [bool]$cbResizeShrink.IsChecked
+                $tagName = "Resize: $mediaType $($options.Width)x$($options.Height)"
+            }
+            "ResizeCrop" {
+                $wText = $boxCropWidth.Text.Trim()
+                $hText = $boxCropHeight.Text.Trim()
+                if (-not ($wText -match "^\d+$" -and $hText -match "^\d+$" -and [int]$wText -gt 0 -and [int]$hText -gt 0))
+                {
+                    $PlayniteApi.Dialogs.ShowMessage("Please enter positive whole numbers for Width and Height.", "Game Media Processor Reforged")
+                    return
+                }
+                $gravity = if ($cbCropGravity.SelectedItem) { [string]$cbCropGravity.SelectedItem.Content } else { "Center" }
+                $options.Width = [int]$wText
+                $options.Height = [int]$hText
+                $options.Gravity = $gravity
+                $options.OnlyShrink = [bool]$cbCropShrink.IsChecked
+                $tagName = "Resize & Crop: $mediaType $($options.Width)x$($options.Height)"
+            }
+            "Trim" {
+                $options.OnlyTransparent = [bool]$cbTrimTrans.IsChecked
+                $tagName = "Trim: $mediaType"
+            }
+            "Flip" {
+                $tagName = "Flip: $mediaType"
+            }
+            "Fade" {
+                $fText = $boxFadeEdges.Text.Trim()
+                if (-not ($fText -match "^\d+$" -and [int]$fText -gt 0))
+                {
+                    $PlayniteApi.Dialogs.ShowMessage("Please enter a whole number greater than 0 for Fade Radius.", "Game Media Processor Reforged")
+                    return
+                }
+                $options.FadeLevel = [int]$fText
+                $tagName = "Fade: $mediaType $($options.FadeLevel)px"
+            }
+            "Grayscale" {
+                $tagName = "Grayscale: $mediaType"
+            }
+            "Colorshift" {
+                $rawShift = $boxColorShift.Text.Trim().Replace(",", ".")
+                $degrees = 0.0
+                $parsed = [double]::TryParse(
+                    $rawShift,
+                    [System.Globalization.NumberStyles]::Float,
+                    [System.Globalization.CultureInfo]::InvariantCulture,
+                    [ref]$degrees
+                )
+                if (-not $parsed -or $degrees -lt 0 -or $degrees -gt 360)
+                {
+                    $PlayniteApi.Dialogs.ShowMessage("Please enter a valid Hue Shift angle between 0 and 360.", "Game Media Processor Reforged")
+                    return
+                }
+                $colorAngle = if ($degrees -lt 180) { (($degrees * 100.0) / 180.0) + 100.0 } else { (($degrees * 100.0) / 180.0) - 100.0 }
+                $options.ColorAngle = [math]::Round($colorAngle, 2)
+                $tagName = "Colorshift: $mediaType $([math]::Round($degrees, 1))deg"
+            }
+            "Invert" {
+                $tagName = "Invert: $mediaType"
+            }
+        }
+
+        Invoke-GameMediaProcessor -Games $games -MediaType $mediaType -Operation $operation -TagName $tagName -Options $options
+        & $updateBackupLabel
+    })
+
+    $buttonRevertImages.Add_Click({
+        $games = & $getSelectedGames
+        $mediaType = & $getMediaType
+        $operation = $toolNames[$controlTools.SelectedIndex]
+
+        Invoke-RevertImages -Games $games -MediaType $mediaType -Operation $operation
+        & $updateBackupLabel
+    })
+
+    $buttonDelBackup.Add_Click({
+        $stats = Get-BackupStats
+        if ($stats.Count -eq 0)
+        {
+            $PlayniteApi.Dialogs.ShowMessage("There are no backed-up images in your ExtensionsData folder.", "Game Media Processor Reforged")
+            return
+        }
+
+        $choice = $PlayniteApi.Dialogs.ShowMessage(
+            "This will permanently delete $($stats.Count) backup image(s) ($($stats.SizeMB) MB).`n`nThis action cannot be undone. Continue?",
+            "Game Media Processor Reforged",
+            [System.Windows.MessageBoxButton]::YesNo
+        )
+
+        if ($choice -eq [System.Windows.MessageBoxResult]::Yes)
+        {
+            try
+            {
+                [System.IO.Directory]::Delete($stats.Root, $true)
+                $PlayniteApi.Dialogs.ShowMessage("Deleted $($stats.Count) backup file(s) ($($stats.SizeMB) MB).", "Game Media Processor Reforged")
+            }
+            catch
+            {
+                $__logger.Error("Game Media Processor Reforged - Failed to delete backups: $($_.Exception.Message)")
+                $PlayniteApi.Dialogs.ShowErrorMessage("Could not delete all backup files: $($_.Exception.Message)", "Game Media Processor Reforged")
+            }
+            & $updateBackupLabel
+        }
+    })
+
+    $windowOptions = New-Object Playnite.SDK.WindowCreationOptions
+    $windowOptions.ShowCloseButton = $true
+    $windowOptions.ShowMaximizeButton = $false
+    $windowOptions.ShowMinimizeButton = $false
+
+    $window = $PlayniteApi.Dialogs.CreateWindow($windowOptions)
+    $window.Content = $xmlForm
+    $window.Width = 620
+    $window.Height = 430
+    $window.Title = "Game Media Processor Reforged"
+    $window.Owner = $PlayniteApi.Dialogs.GetCurrentAppWindow()
+    $window.WindowStartupLocation = "CenterOwner"
+
+    $__logger.Info("Game Media Processor Reforged - Opening window.")
+    $window.ShowDialog() | Out-Null
+    $__logger.Info("Game Media Processor Reforged - Window closed.")
 }

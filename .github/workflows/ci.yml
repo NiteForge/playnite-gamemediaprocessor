@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  validate-and-pack:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Validate PowerShell syntax & extension.yaml
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path "GameMediaProcessor.psm1").Path,
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+
+          if ($errors.Count -gt 0) {
+            foreach ($e in $errors) { Write-Error $e.Message }
+            exit 1
+          }
+          Write-Host "PowerShell syntax OK ($($tokens.Count) tokens, 0 errors)."
+
+          if (-not (Test-Path "extension.yaml")) { throw "Missing extension.yaml" }
+          if (-not (Test-Path "icon.png")) { throw "Missing icon.png" }
+
+      - name: Pack .pext artifact
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path "extension.yaml" -Pattern '^Version:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
+          $verSlug = $ver -replace '\.', '_'
+          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+          $outZip = "dist/Game_Media_Processor_${verSlug}.zip"
+          $outPext = "dist/Game_Media_Processor_${verSlug}.pext"
+          Compress-Archive -Path "extension.yaml", "GameMediaProcessor.psm1", "icon.png" -DestinationPath $outZip -Force
+          Move-Item -Path $outZip -Destination $outPext -Force
+          Write-Host "Packed: $outPext"
+
+      - name: Upload .pext artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: GameMediaProcessor-Reforged-pext
+          path: dist/*.pext

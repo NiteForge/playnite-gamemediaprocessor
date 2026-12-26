@@ -1,12 +1,14 @@
 Id: Game_Media_Processor
-Name: Game Media Processor
-Author: azuravian
-Version: 2.0.0
+Name: Game Media Processor Reforged
+Author: gOOvER (orig. azuravian)
+Version: 2.1.0
 Module: GameMediaProcessor.psm1
 Type: Script
 Icon: icon.png
 Links:
-    - Name: Github
-      Url: https://github.com/azuravian/playnite-gamemediaprocessor
-    - Name: Forum
-      Url: https://playnite.link/forum/thread-565.html
+    - Name: GitHub
+      Url: https://github.com/NiteForge/playnite-gamemediaprocessor
+    - Name: Issues
+      Url: https://github.com/NiteForge/playnite-gamemediaprocessor/issues
+    - Name: Support
+      Url: https://donate.goover.dev

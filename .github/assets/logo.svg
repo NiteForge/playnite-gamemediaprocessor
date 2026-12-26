@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141824"/>
+      <stop offset="100%" stop-color="#0B0E16"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F6D365"/>
+      <stop offset="100%" stop-color="#E09F3E"/>
+    </linearGradient>
+    <linearGradient id="purple" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A855F7"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="44" fill="url(#bg)" stroke="url(#gold)" stroke-width="6"/>
+  <!-- Image Frame -->
+  <rect x="48" y="56" width="160" height="118" rx="14" fill="#1B2132" stroke="url(#purple)" stroke-width="6"/>
+  <!-- Mountain & Sun -->
+  <circle cx="92" cy="96" r="14" fill="url(#gold)"/>
+  <path d="M58 162 L106 112 L140 144 L164 122 L198 162 Z" fill="url(#purple)" opacity="0.9"/>
+  <!-- Crop / Resize Corner Handles -->
+  <path d="M40 76 L40 48 L68 48" fill="none" stroke="url(#gold)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M216 154 L216 182 L188 182" fill="none" stroke="url(#gold)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Bottom Tag -->
+  <text x="128" y="216" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="700" fill="#F6D365" letter-spacing="2">REFORGED</text>
+</svg>

@@ -25,3 +25,12 @@ Packages:
     PackageUrl: https://github.com/azuravian/playnite-gamemediaprocessor/releases/download/v2.0.0/Game_Media_Processor_44tk38xjr1y1r_2_0_0.pext
     Changelog:
       - Added Invert option
+  - Version: 2.1.0
+    RequiredApiVersion: 6.0.0
+    ReleaseDate: 2026-12-26
+    PackageUrl: https://github.com/NiteForge/playnite-gamemediaprocessor/releases/download/v2.1.0/Game_Media_Processor_2_1_0.pext
+    Changelog:
+      - Reforged release maintained under NiteForge
+      - Background processing with ActivateGlobalProgress, cancel button, and BufferedUpdate
+      - Full WebP/AVIF/ICO support via ImageMagick 7 header ping (no GDI+ file locks)
+      - Single-pass Resize & Crop, atomic-safe Revert, Gravity dropdown, live backup stats, and security/stability fixes
