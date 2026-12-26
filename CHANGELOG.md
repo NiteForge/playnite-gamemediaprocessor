@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Optimize / WebP Tab (Image Cache Size Saver)**: Added a dedicated **Optimize / WebP** tab to shrink Playnite's media cache by converting Covers, Backgrounds, and Icons to WebP (with automatic Playnite DB `AddFile`/`RemoveFile` reference updates, Logos safely kept as PNG for ExtraMetadata compatibility), configurable quality presets (`75%`–`95%` + `Lossless`), EXIF/metadata stripping, "skip if larger" protection, and total disk space saved (`MB` & `%`) reporting.
 - **Reforged Edition (`v2.1.0`)**: Adopted and modernized under **NiteForge** (`Game Media Processor Reforged`).
 - **Background Progress & Cancel Support**: All image processing and revert batches now run inside Playnite's `ActivateGlobalProgress` dialog with per-game progress, cancellation support, and `BufferedUpdate()` database batching (no more UI freezes).
 - **Live Backup Counter**: Displays the number and total disk size (MB) of stored backup images directly in the main dialog.

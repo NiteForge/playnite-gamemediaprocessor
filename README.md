@@ -16,7 +16,7 @@
 
 ## ✨ Features
 
-- **8 Batch Image Tools**:
+- **9 Batch Image Tools**:
   - **Resize** — Scale images to target pixel dimensions with *Keep Aspect Ratio* and *Only Shrink* options.
   - **Resize & Crop** — Single-pass proportional fill and crop with selectable **Gravity** dropdown (`Center`, `North`, `South`, `East`, `West`, `NorthWest`, `NorthEast`, `SouthWest`, `SouthEast`) and preserved transparency.
   - **Trim** — Remove solid or transparent borders and reset virtual canvas offsets (`+repage`).
@@ -25,6 +25,7 @@
   - **Grayscale** — Convert artwork to Rec709 luminance grayscale.
   - **Colorshift** — Rotate image hue by `0–360°`.
   - **Invert** — Invert RGB channels while preserving alpha transparency.
+  - **Optimize / WebP** — Shrink Playnite's media cache by converting Covers, Backgrounds, and Icons to WebP (or recompressing in-place with `-strip`), with quality presets (`75%–95%` + `Lossless`), *Skip if output is larger* safety, and total MB/% savings summary.
 - **Full Media Support**: Process **Covers**, **Backgrounds**, **Icons**, and **ExtraMetadata Logos** in PNG, JPG, ICO, WebP, and AVIF formats.
 - **Non-Blocking Progress & Cancel**: Runs inside Playnite's `ActivateGlobalProgress` dialog with live per-game progress, cancellation support, and `BufferedUpdate()` database batching.
 - **Safe Backups & Atomic Revert**: Automatically backs up originals per operation before modifying, shows live backup count and disk usage, and restores safely without deleting the live file first.

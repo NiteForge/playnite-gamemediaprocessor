@@ -293,6 +293,8 @@ function Invoke-GameMediaProcessor
     $skippedCount = 0
     $failedCount = 0
     $missingMediaCount = 0
+    $bytesBeforeTotal = 0L
+    $bytesAfterTotal = 0L
     $cancelled = $false
 
     $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged — $Operation ($MediaType)", $true)
@@ -439,6 +441,95 @@ function Invoke-GameMediaProcessor
                     "Invert" {
                         $magickArgs = @("mogrify", "-quiet", "-channel", "RGB", "-negate", $fullPath)
                     }
+                    "Optimize" {
+                        # Handled below with temp-file size comparison & Playnite DB WebP conversion
+                    }
+                }
+
+                if ($Operation -eq "Optimize")
+                {
+                    $origSize = ([System.IO.FileInfo]::new($fullPath)).Length
+                    $ext = [System.IO.Path]::GetExtension($fullPath).ToLowerInvariant()
+                    $convertToWebp = [bool]$Options.ConvertToWebP -and ($MediaType -ne "Logo") -and ($ext -ne ".webp")
+                    $targetExt = if ($convertToWebp) { ".webp" } else { $ext }
+                    $tempOut = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "gmpr_" + [Guid]::NewGuid().ToString("N") + $targetExt)
+
+                    $optArgs = New-Object 'System.Collections.Generic.List[string]'
+                    $optArgs.Add($fullPath)
+                    $optArgs.Add("-quiet")
+                    if ($Options.StripMetadata) { $optArgs.Add("-strip") }
+                    if ($Options.Lossless)
+                    {
+                        if ($targetExt -eq ".webp")
+                        {
+                            $optArgs.Add("-define")
+                            $optArgs.Add("webp:lossless=true")
+                        }
+                    }
+                    else
+                    {
+                        $optArgs.Add("-quality")
+                        $optArgs.Add([string]$Options.Quality)
+                    }
+                    $optArgs.Add($tempOut)
+
+                    $result = Invoke-Magick -MagickPath $magickPath -Arguments ($optArgs.ToArray())
+                    if ($result.Success -and [System.IO.File]::Exists($tempOut))
+                    {
+                        $newSize = ([System.IO.FileInfo]::new($tempOut)).Length
+                        if ($Options.SkipIfLarger -and $newSize -ge $origSize)
+                        {
+                            try { [System.IO.File]::Delete($tempOut) } catch { }
+                            $skippedCount++
+                            continue
+                        }
+
+                        try
+                        {
+                            if ($convertToWebp)
+                            {
+                                $oldDbFile = switch ($MediaType)
+                                {
+                                    "Cover" { $game.CoverImage }
+                                    "Background" { $game.BackgroundImage }
+                                    "Icon" { $game.Icon }
+                                }
+                                $newDbFile = $PlayniteApi.Database.AddFile($tempOut, $game.Id)
+                                switch ($MediaType)
+                                {
+                                    "Cover" { $game.CoverImage = $newDbFile }
+                                    "Background" { $game.BackgroundImage = $newDbFile }
+                                    "Icon" { $game.Icon = $newDbFile }
+                                }
+                                $PlayniteApi.Database.Games.Update($game)
+                                if ($oldDbFile) { $PlayniteApi.Database.RemoveFile($oldDbFile) }
+                            }
+                            else
+                            {
+                                [System.IO.File]::Copy($tempOut, $fullPath, $true)
+                            }
+
+                            $bytesBeforeTotal += $origSize
+                            $bytesAfterTotal += $newSize
+                            $processedCount++
+                            if ($toolTagId -ne [Guid]::Empty) { Add-TagToGame -Game $game -TagId $toolTagId }
+                        }
+                        catch
+                        {
+                            $failedCount++
+                            $__logger.Error("Game Media Processor Reforged - Optimize apply failed for '$($game.Name)': $($_.Exception.Message)")
+                        }
+                        finally
+                        {
+                            try { [System.IO.File]::Delete($tempOut) } catch { }
+                        }
+                    }
+                    else
+                    {
+                        try { if ([System.IO.File]::Exists($tempOut)) { [System.IO.File]::Delete($tempOut) } } catch { }
+                        $failedCount++
+                    }
+                    continue
                 }
 
                 $result = Invoke-Magick -MagickPath $magickPath -Arguments $magickArgs
@@ -481,7 +572,15 @@ function Invoke-GameMediaProcessor
     }, $progressOptions) | Out-Null
 
     $statusHeader = if ($cancelled) { "Cancelled by user." } else { "Finished." }
-    $summary = "$statusHeader`n`nOperation: $Operation ($MediaType)`nGames in selection: $($Games.Count)`nImages processed: $processedCount`nSkipped: $skippedCount`nMissing media: $missingMediaCount`nFailed: $failedCount"
+    $savingsLine = ""
+    if ($Operation -eq "Optimize" -and $bytesBeforeTotal -gt 0)
+    {
+        $savedBytes = [math]::Max(0L, $bytesBeforeTotal - $bytesAfterTotal)
+        $savedMB = [math]::Round($savedBytes / 1MB, 2)
+        $savedPct = [math]::Round(($savedBytes * 100.0) / $bytesBeforeTotal, 1)
+        $savingsLine = "`nDisk space saved: $savedMB MB ($savedPct%)"
+    }
+    $summary = "$statusHeader`n`nOperation: $Operation ($MediaType)`nGames in selection: $($Games.Count)`nImages processed: $processedCount`nSkipped: $skippedCount`nMissing media: $missingMediaCount`nFailed: $failedCount$savingsLine"
     $__logger.Info("Game Media Processor Reforged - $($summary -replace "`n", ' | ')")
     $PlayniteApi.Dialogs.ShowMessage($summary, "Game Media Processor Reforged")
 }
@@ -700,6 +799,31 @@ function OpenMenu
                 <TextBlock Text="Invert the RGB color channels of selected images while preserving alpha transparency. Original images are backed up so you can revert later." TextWrapping="Wrap"/>
             </StackPanel>
         </TabItem>
+
+        <TabItem Header="Optimize / WebP">
+            <StackPanel Margin="14">
+                <TextBlock Text="Shrink Playnite's media cache by compressing images or converting Covers, Backgrounds, and Icons to WebP (Logos stay PNG for ExtraMetadata compatibility)." TextWrapping="Wrap" Margin="0,0,0,12"/>
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,10">
+                    <TextBlock Text="Format:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox Name="CbOptFormat" Width="210" Height="26" SelectedIndex="0" Margin="0,0,16,0">
+                        <ComboBoxItem Content="Convert to WebP (Recommended)"/>
+                        <ComboBoxItem Content="Keep Original Format"/>
+                    </ComboBox>
+                    <TextBlock Text="Quality:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox Name="CbOptQuality" Width="135" Height="26" SelectedIndex="1">
+                        <ComboBoxItem Content="75% (Compact)" Tag="75"/>
+                        <ComboBoxItem Content="85% (Balanced)" Tag="85"/>
+                        <ComboBoxItem Content="90% (High)" Tag="90"/>
+                        <ComboBoxItem Content="95% (Near-Lossless)" Tag="95"/>
+                        <ComboBoxItem Content="Lossless" Tag="lossless"/>
+                    </ComboBox>
+                </WrapPanel>
+                <StackPanel Orientation="Horizontal">
+                    <CheckBox Name="CbOptStrip" IsChecked="True" Content="Strip EXIF / Metadata" Margin="0,0,20,0"/>
+                    <CheckBox Name="CbOptSkipLarger" IsChecked="True" Content="Skip if output is larger"/>
+                </StackPanel>
+            </StackPanel>
+        </TabItem>
     </TabControl>
 
     <!-- Action Bar -->
@@ -732,6 +856,10 @@ function OpenMenu
     $cbTrimTrans = $xmlForm.FindName("CbTrimTrans")
     $boxFadeEdges = $xmlForm.FindName("BoxFadeEdges")
     $boxColorShift = $xmlForm.FindName("BoxColorShift")
+    $cbOptFormat = $xmlForm.FindName("CbOptFormat")
+    $cbOptQuality = $xmlForm.FindName("CbOptQuality")
+    $cbOptStrip = $xmlForm.FindName("CbOptStrip")
+    $cbOptSkipLarger = $xmlForm.FindName("CbOptSkipLarger")
     $buttonProcessImages = $xmlForm.FindName("ButtonProcessImages")
     $buttonRevertImages = $xmlForm.FindName("ButtonRevertImages")
     $buttonDelBackup = $xmlForm.FindName("ButtonDelBackup")
@@ -758,7 +886,7 @@ function OpenMenu
         }
     }
 
-    $toolNames = @("Resize", "ResizeCrop", "Trim", "Flip", "Fade", "Grayscale", "Colorshift", "Invert")
+    $toolNames = @("Resize", "ResizeCrop", "Trim", "Flip", "Fade", "Grayscale", "Colorshift", "Invert", "Optimize")
 
     $buttonProcessImages.Add_Click({
         $games = & $getSelectedGames
@@ -840,6 +968,17 @@ function OpenMenu
             }
             "Invert" {
                 $tagName = "Invert: $mediaType"
+            }
+            "Optimize" {
+                $qualTag = if ($cbOptQuality.SelectedItem) { [string]$cbOptQuality.SelectedItem.Tag } else { "85" }
+                $isLossless = ($qualTag -eq "lossless")
+                $options.ConvertToWebP = ($cbOptFormat.SelectedIndex -eq 0)
+                $options.Lossless = $isLossless
+                $options.Quality = if ($isLossless) { 100 } else { [int]$qualTag }
+                $options.StripMetadata = [bool]$cbOptStrip.IsChecked
+                $options.SkipIfLarger = [bool]$cbOptSkipLarger.IsChecked
+                $fmtLabel = if ($options.ConvertToWebP) { "WebP" } else { "Recompress" }
+                $tagName = "Optimize ($fmtLabel): $mediaType"
             }
         }
 
