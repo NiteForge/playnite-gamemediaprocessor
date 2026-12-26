@@ -304,7 +304,7 @@ function Invoke-GameMediaProcessor
     $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged — $Operation ($MediaType)", $true)
     $progressOptions.IsIndeterminate = $false
 
-    $PlayniteApi.Dialogs.ActivateGlobalProgress({
+    $PlayniteApi.Dialogs.ActivateGlobalProgress([System.Action[Playnite.SDK.GlobalProgressActionArgs]]{
         param($progress)
 
         $progress.ProgressMaxValue = $Games.Count
@@ -611,7 +611,7 @@ function Invoke-RevertImages
     $progressOptions = New-Object Playnite.SDK.GlobalProgressOptions("Game Media Processor Reforged — Reverting $Operation ($MediaType)", $true)
     $progressOptions.IsIndeterminate = $false
 
-    $PlayniteApi.Dialogs.ActivateGlobalProgress({
+    $PlayniteApi.Dialogs.ActivateGlobalProgress([System.Action[Playnite.SDK.GlobalProgressActionArgs]]{
         param($progress)
 
         $progress.ProgressMaxValue = $Games.Count
@@ -830,7 +830,7 @@ function OpenMenu
                 <TextBlock Text="Shrink Playnite's media cache by compressing images or converting Covers, Backgrounds, and Icons to WebP (Logos stay PNG for ExtraMetadata compatibility)." TextWrapping="Wrap" Margin="0,0,0,12"/>
                 <WrapPanel VerticalAlignment="Center" Margin="0,0,0,10">
                     <TextBlock Text="Format:" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    <ComboBox Name="CbOptFormat" Width="210" Height="26" SelectedIndex="0" Margin="0,0,16,0">
+                    <ComboBox Name="CbOptFormat" Width="245" Height="26" SelectedIndex="0" Margin="0,0,16,0">
                         <ComboBoxItem Content="Convert to WebP (Recommended)"/>
                         <ComboBoxItem Content="Keep Original Format"/>
                     </ComboBox>
